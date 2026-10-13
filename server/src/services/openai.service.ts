@@ -3,6 +3,13 @@ import { PromptConfig } from '../models';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import dns from 'dns';
+
+// Ensure IPv4 first on Windows to avoid IPv6 socket timeout/delays
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch (_) {}
+
 
 interface AIClientConfig {
   client: OpenAI;
@@ -65,7 +72,19 @@ function getAllTextProviderConfigs(): ProviderConfig[] {
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   const groqKey = (process.env.GROQ_API_KEY || process.env.GROK_API_KEY)?.trim();
 
-  // Priority 1: OpenAI (Maximum accuracy with gpt-4o and gpt-4o-mini)
+  // Priority 1: Gemini (Ultra-fast, high limits, active models via Google AI Studio OpenAI-compatible endpoint)
+  if (geminiKey && geminiKey.length > 0) {
+    configs.push({
+      provider: 'gemini',
+      client: new OpenAI({
+        apiKey: geminiKey,
+        baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai/'
+      }),
+      models: ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-flash-latest']
+    });
+  }
+
+  // Priority 2: OpenAI (Reliable fallback if quota/credits active)
   if (openaiKey && openaiKey.length > 0) {
     configs.push({
       provider: 'openai',
@@ -74,19 +93,7 @@ function getAllTextProviderConfigs(): ProviderConfig[] {
     });
   }
 
-  // Priority 2: Gemini (High accuracy, fast, free tier via Google AI Studio OpenAI-compatible endpoint)
-  if (geminiKey && geminiKey.length > 0) {
-    configs.push({
-      provider: 'gemini',
-      client: new OpenAI({
-        apiKey: geminiKey,
-        baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai/'
-      }),
-      models: ['gemini-2.0-flash', 'gemini-1.5-flash']
-    });
-  }
-
-  // Priority 3: Groq (Fast open-source models as reliable fallback)
+  // Priority 3: Groq (Open-source fallback)
   if (groqKey && groqKey.length > 0) {
     configs.push({
       provider: 'groq',
@@ -325,16 +332,7 @@ function getVisionClientOptions(): VisionClientOption[] {
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   const groqKey = (process.env.GROQ_API_KEY || process.env.GROK_API_KEY)?.trim();
 
-  // Priority 1: OpenAI (gpt-4o flagship, with gpt-4o-mini as immediate reliable fallback)
-  if (openaiKey && openaiKey.length > 0) {
-    options.push({
-      provider: 'openai',
-      client: new OpenAI({ apiKey: openaiKey }),
-      models: ['gpt-4o', 'gpt-4o-mini']
-    });
-  }
-
-  // Priority 2: Gemini Vision (Google AI Studio OpenAI-compatible endpoint: ultra-fast, high-resolution OCR)
+  // Priority 1: Gemini Vision (Google AI Studio OpenAI-compatible endpoint: ultra-fast, high-resolution OCR, verified active)
   if (geminiKey && geminiKey.length > 0) {
     options.push({
       provider: 'gemini',
@@ -342,7 +340,16 @@ function getVisionClientOptions(): VisionClientOption[] {
         apiKey: geminiKey,
         baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai/'
       }),
-      models: ['gemini-2.0-flash', 'gemini-1.5-flash']
+      models: ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-flash-latest']
+    });
+  }
+
+  // Priority 2: OpenAI (gpt-4o flagship, with gpt-4o-mini as fallback)
+  if (openaiKey && openaiKey.length > 0) {
+    options.push({
+      provider: 'openai',
+      client: new OpenAI({ apiKey: openaiKey }),
+      models: ['gpt-4o', 'gpt-4o-mini']
     });
   }
 

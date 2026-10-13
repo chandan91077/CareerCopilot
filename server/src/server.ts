@@ -8,6 +8,10 @@ import { Server as SocketServer } from 'socket.io';
 import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
+import dns from 'dns';
+
+// Ensure IPv4 is resolved first to avoid IPv6 socket connection timeouts on Windows
+dns.setDefaultResultOrder('ipv4first');
 
 // Load environment variables
 dotenv.config();

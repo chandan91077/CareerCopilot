@@ -898,6 +898,38 @@ export default function AssistantOverlay() {
     setScreenInput('');
   }, []);
 
+  const triggerCapture = useCallback(async () => {
+    const eAPI = (window as any).electronAPI;
+    if (eAPI?.triggerScreenCapture) {
+      eAPI.triggerScreenCapture();
+      return;
+    }
+    // Browser fallback: getDisplayMedia
+    if (navigator.mediaDevices && (navigator.mediaDevices as any).getDisplayMedia) {
+      try {
+        const stream = await (navigator.mediaDevices as any).getDisplayMedia({
+          video: { displaySurface: 'monitor' }
+        });
+        const video = document.createElement('video');
+        video.srcObject = stream;
+        await video.play();
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth || 1920;
+        canvas.height = video.videoHeight || 1080;
+        const ctx = canvas.getContext('2d');
+        ctx?.drawImage(video, 0, 0);
+        stream.getTracks().forEach((t: MediaStreamTrack) => t.stop());
+        const dataUrl = canvas.toDataURL('image/png');
+        handleCapture(dataUrl);
+      } catch (err) {
+        console.warn('[ScreenCapture] Browser getDisplayMedia cancelled or failed:', err);
+      }
+    } else {
+      handleCapture('');
+    }
+  }, [handleCapture]);
+
+
   const sendScreenAnalysis = useCallback(async (currentImage: string | null, userInstruction: string) => {
     const imageByteLength = currentImage ? Math.round((currentImage.length * 3) / 4) : 0;
     console.log(`[CLIENT-VISION-SEND] 📸 Sending screen analysis request. Base64 length: ${currentImage?.length || 0} chars (~${imageByteLength} bytes). Instruction: "${userInstruction}"`);
@@ -1094,11 +1126,7 @@ export default function AssistantOverlay() {
 
           {/* Capture button */}
           <button
-            onClick={() => {
-              const eAPI = (window as any).electronAPI;
-              if (eAPI?.triggerScreenCapture) eAPI.triggerScreenCapture();
-              else handleCapture('');
-            }}
+            onClick={triggerCapture}
             style={{ display: 'flex', alignItems: 'center', gap: 3, padding: '2px 7px', borderRadius: 999, background: 'rgba(99,102,241,.18)', color: '#a5b4fc', border: '1px solid rgba(99,102,241,.3)', fontSize: 8.5, fontWeight: 700, cursor: 'pointer', outline: 'none', flexShrink: 0 }}
           >
             <Camera size={10} /> Capture
@@ -1453,15 +1481,23 @@ export default function AssistantOverlay() {
               {/* Screen capture input prompt */}
               {capturedScreen !== null && (
                 <div style={{ padding: '7px 9px', background: 'rgba(99,102,241,.1)', borderRadius: 9, border: '1px solid rgba(99,102,241,.25)' }}>
-                  <p style={{ fontSize: 9, color: '#a5b4fc', fontWeight: 600, margin: '0 0 5px 0' }}>📸 Screen captured! What do you need?</p>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 }}>
+                    <p style={{ fontSize: 9, color: '#a5b4fc', fontWeight: 600, margin: 0 }}>📸 Screen captured! Ready to solve.</p>
+                    <button
+                      type="button"
+                      onClick={() => setCapturedScreen(null)}
+                      style={{ background: 'none', border: 'none', color: '#71717a', cursor: 'pointer', fontSize: 9, padding: '0 3px' }}
+                      title="Cancel capture"
+                    >✕</button>
+                  </div>
                   <form onSubmit={submitScreenInput} style={{ display: 'flex', gap: 5 }}>
                     <input
                       autoFocus
                       type="text" value={screenInput} onChange={e => setScreenInput(e.target.value)}
-                      placeholder='e.g. "Java code", "explain this"'
+                      placeholder='Press Enter to Solve (or type: "Python", "SQL", etc.)'
                       style={{ flex: 1, background: 'rgba(0,0,0,.4)', border: '1px solid rgba(99,102,241,.3)', borderRadius: 5, padding: '3px 7px', fontSize: 9.5, color: '#e4e4e7', outline: 'none', fontFamily: 'inherit' }}
                     />
-                    <button type="submit" style={{ padding: '3px 8px', borderRadius: 5, background: '#6366f1', color: '#fff', border: 'none', fontSize: 9, fontWeight: 700, cursor: 'pointer' }}>Go</button>
+                    <button type="submit" style={{ padding: '3px 8px', borderRadius: 5, background: '#6366f1', color: '#fff', border: 'none', fontSize: 9, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap' }}>⚡ Answer</button>
                   </form>
                 </div>
               )}

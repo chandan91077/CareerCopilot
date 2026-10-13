@@ -13,6 +13,9 @@ const socket_io_1 = require("socket.io");
 const dotenv_1 = __importDefault(require("dotenv"));
 const path_1 = __importDefault(require("path"));
 const fs_1 = __importDefault(require("fs"));
+const dns_1 = __importDefault(require("dns"));
+// Ensure IPv4 is resolved first to avoid IPv6 socket connection timeouts on Windows
+dns_1.default.setDefaultResultOrder('ipv4first');
 // Load environment variables
 dotenv_1.default.config();
 // Imports router modules
