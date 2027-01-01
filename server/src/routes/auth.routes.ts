@@ -99,7 +99,7 @@ router.post('/login', async (req: Request, res: Response) => {
       return res.status(400).json({ message: 'Invalid credentials' });
     }
 
-    if (user.suspended) return res.status(403).json({ message: 'Account suspended. Contact support.' });
+    if (user.suspended || user.archived) return res.status(403).json({ message: 'Account suspended. Contact support.' });
     const profile = await Profile.findOne({ user: user._id });
     const { token, refreshToken } = generateTokens(user);
     user.refreshToken = refreshToken;
@@ -150,7 +150,7 @@ router.post('/refresh', async (req: Request, res: Response) => {
       return res.status(401).json({ message: 'User not found' });
     }
 
-    if (user.suspended || decoded.version !== user.sessionVersion) {
+    if (user.suspended || user.archived || decoded.version !== user.sessionVersion) {
       return res.status(401).json({ message: 'Access changed. Please sign in again.' });
     }
     const tokens = generateTokens(user);

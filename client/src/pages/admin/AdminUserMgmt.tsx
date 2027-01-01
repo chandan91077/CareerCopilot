@@ -1,133 +1,107 @@
-import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Search, ShieldCheck, X } from 'lucide-react';
-import { api, date, failure, initials, PageTitle, State, useAdmin, useResource } from './AdminLayout';
+import { useEffect, useState } from 'react';
+import { Archive, BadgeCheck, ChevronLeft, ChevronRight, CirclePause, History, MailWarning, RotateCcw, Search, ShieldCheck, UserRoundCheck, Users, X } from 'lucide-react';
+import { date, initials, PageTitle, State, useAdmin, useResource } from './AdminLayout';
+import AccountPanel, { Account, AccountStatus, Selection } from './AccountPanel';
 
-type Account = {
-  id: string; email: string; plan: 'free' | 'basic' | 'premium'; role: 'user' | 'admin';
-  verified: boolean; manual: boolean; owner: boolean; suspended: boolean; createdAt: string; updatedAt: string;
-};
 type Directory = { users: Account[]; total: number; limit: number; page: number };
-type Change = { operation: 'status' | 'plan' | 'role'; value: string | boolean; label: string; note: string };
-
-function Manage({ user, close, saved }: { user: Account; close: () => void; saved: (message: string) => void }) {
-  const { session } = useAdmin();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const initial = user.manual ? user.plan : 'billing';
-  const [plan, setPlan] = useState(initial);
-  const [change, setChange] = useState<Change>();
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const admin = user.role === 'admin';
-  useEffect(() => {
-    const el = dialog.current!;
-    el.showModal();
-    return () => el.close();
-  }, []);
-
-  async function commit() {
-    if (!change || busy) return;
-    setBusy(true); setError('');
-    try {
-      const key = change.operation === 'status' ? 'suspended' : change.operation;
-      const { data } = await api.put('/admin/users/' + user.id + '/' + change.operation, {
-        [key]: change.value, updatedAt: user.updatedAt,
-      });
-      saved(data.message + ' · ' + user.email + (data.logged ? '' : ' · Activity log unavailable'));
-    } catch (e) { setError(failure(e)); setBusy(false); }
-  }
-  return <dialog className="ad-dialog" ref={dialog} aria-label="Manage user"
-    onCancel={e => { e.preventDefault(); if (!busy) close(); }}>
-    <div className="ad-between"><h2>{change ? 'Confirm change' : 'Manage user'}</h2>
-      <button aria-label="Close" disabled={busy} onClick={close}><X/></button></div>
-    <div className="ad-identity"><div className="ad-avatar">{initials(user.email)}</div>
-      <div><b>{user.email}</b><small>{admin ? 'Admin' : 'User'} · {user.plan} · {user.suspended ? 'Suspended' : 'Active'}</small></div></div>
-    {change ? <>
-      <h2>{change.label}?</h2><p>{change.note}</p>
-      {error && <p role="alert">{error}</p>}
-      <div className="ad-actions"><button disabled={busy} onClick={() => { setError(''); setChange(undefined); }}>Back</button>
-        <button className="ad-primary" disabled={busy} onClick={commit}>{busy ? 'Saving…' : 'Confirm'}</button></div>
-    </> : <>
-      {!admin && session.owner && <div className="ad-setting">
-        <label>Plan access<select aria-label="Plan access" value={plan} onChange={e => setPlan(e.target.value)}>
-          <option value="billing">Use subscription</option><option value="free">Free</option>
-          <option value="basic">Basic</option><option value="premium">Premium</option>
-        </select></label>
-        <button disabled={plan === initial} onClick={() => setChange({ operation: 'plan', value: plan,
-          label: plan === 'billing' ? 'Restore subscription access' : 'Set plan to ' + plan,
-          note: 'This changes access only. It does not charge, refund or cancel a subscription. A manual plan stays in effect until you restore subscription access.' })}>Change plan</button>
-      </div>}
-      {session.owner && <div className="ad-setting"><div><b>Admin access</b>
-        <p>{user.suspended ? 'Reactivate this account first.' : 'Changing the role signs the user out.'}</p></div>
-        <button disabled={user.suspended} onClick={() => setChange({ operation: 'role', value: admin ? 'user' : 'admin',
-          label: admin ? 'Remove admin access' : 'Grant admin access',
-          note: admin ? 'This person will lose access to the admin console.' : 'This person can view accounts, activity and prompts, and suspend or reactivate regular users.' })}>
-          {admin ? 'Remove admin' : 'Make admin'}</button></div>}
-      {!admin && <div className="ad-setting"><div><b>Account status</b><p>Account data will be kept.</p></div>
-        <button className={user.suspended ? '' : 'ad-danger'} onClick={() => setChange({
-          operation: 'status', value: !user.suspended, label: user.suspended ? 'Reactivate user' : 'Suspend user',
-          note: user.suspended ? 'They can sign in again with their existing credentials.' : 'This blocks sign-in and new requests and ends hosted screen shares. Billing continues separately.' })}>
-          {user.suspended ? 'Reactivate' : 'Suspend'}</button></div>}
-      {admin && <p>Remove the admin role before changing the plan or account status.</p>}
-    </>}
-  </dialog>;
-}
+const views = [
+  { key:'total', label:'Current users', icon:Users, color:'violet' },
+  { key:'active', label:'Active', icon:UserRoundCheck, color:'green' },
+  { key:'suspended', label:'Suspended', icon:CirclePause, color:'red' },
+  { key:'unverified', label:'Unverified', icon:MailWarning, color:'orange' },
+  { key:'archived', label:'Archived', icon:Archive, color:'muted' },
+] as const;
+type View = typeof views[number]['key'];
+const defaults = { q:'', plan:'', role:'', status:'', verification:'', page:'1', sort:'newest' };
 
 export default function AdminUserMgmt() {
   const { session } = useAdmin();
   const [query, setQuery] = useState('');
-  const [filters, setFilters] = useState({ q: '', plan: '', role: '', status: '', page: '1' });
-  const [selected, select] = useState<Account>();
+  const [filters, setFilters] = useState(defaults);
+  const [selected, select] = useState<Selection>();
   const [message, setMessage] = useState('');
   const { data, error, reload } = useResource<Directory>('users?' + new URLSearchParams(filters));
+  const counts = useResource<Record<View, number>>('users/counts');
+  function refresh() { reload(); counts.reload(); }
   useEffect(() => {
-    const timer = setTimeout(() => setFilters(old => old.q === query.trim() ? old : { ...old, q: query.trim(), page: '1' }), 250);
+    const timer = setTimeout(() => setFilters(old => old.q === query.trim() ? old : { ...old, q:query.trim(), page:'1' }), 250);
     return () => clearTimeout(timer);
   }, [query]);
   const pages = Math.max(1, Math.ceil((data?.total || 0) / (data?.limit || 20)));
-  function page(n: number) { setFilters(old => ({ ...old, page: String(n) })); }
+  function page(n: number) { setFilters(old => ({ ...old, page:String(n) })); }
   useEffect(() => { if (data && data.page > pages) page(pages); }, [data, pages]);
-  function filter(field: 'plan' | 'status' | 'role', options: string[]) {
-    return <select aria-label={'Filter by ' + field} value={filters[field]}
-      onChange={e => setFilters({ ...filters, [field]: e.target.value, page: '1' })}>
-      <option value="">All {field === 'status' ? 'statuses' : field + 's'}</option>
+  function change(field: keyof typeof defaults, value: string) {
+    setFilters(old => ({ ...old, [field]:value, page:'1' }));
+  }
+  function switchView(view: View) {
+    setQuery('');
+    setFilters({ ...defaults, status:view === 'total' || view === 'unverified' ? '' : view,
+      verification:view === 'unverified' ? view : '' });
+  }
+  function filter(field: 'plan' | 'role' | 'verification' | 'status', title: string, options: string[]) {
+    return <select aria-label={'Filter by ' + field} value={filters[field]} onChange={e => change(field, e.target.value)}>
+      <option value="">{title}</option>
       {options.map(option => <option key={option} value={option.toLowerCase()}>{option}</option>)}
     </select>;
   }
+  const currentView = filters.status || (filters.verification === 'unverified' ? 'unverified' : 'total');
+  const filtered = !!(query || filters.plan || filters.role || filters.status || filters.verification || filters.sort !== defaults.sort);
   return <>
-    <PageTitle title="Users" subtitle={session.owner ? 'Manage account access, plans and admin roles.' : 'Suspend or reactivate users. Only the owner can assign plans or roles.'} reload={reload}/>
+    <PageTitle title="User management" subtitle={session.owner ? 'Manage sign-in, plans, verification and permissions.' :
+      'Manage sign-in access and review account activity. Only the owner can change plans and roles.'} reload={refresh}/>
+    <div className="ad-counts" role="group" aria-label="Filter users by account group">
+      {views.map(({ key, label, icon:Icon, color }) => <button key={key} aria-pressed={key === currentView}
+        aria-label={label} onClick={() => switchView(key)}>
+        <span className={'ad-icon ' + color}><Icon/></span><span>{label}<strong>{counts.data?.[key]?.toLocaleString() ?? '—'}</strong></span>
+      </button>)}
+    </div>
+    {counts.error && <State error={counts.error} reload={counts.reload}/>}
     {message && <div className="ad-notice" role="status">{message}<button aria-label="Dismiss" onClick={() => setMessage('')}><X/></button></div>}
-    <section className="ad-card ad-directory">
+    <section className="ad-card ad-directory" aria-label="User directory">
       <div className="ad-filters">
-        <label><Search/><input type="search" aria-label="Search by email" placeholder="Search by email" maxLength={100}
+        <label><Search/><input type="search" aria-label="Search by email or account ID" placeholder="Search email or account ID" maxLength={100}
           value={query} onChange={e => setQuery(e.target.value)}/></label>
-        {filter('plan', ['Free','Basic','Premium'])}{filter('role', ['User','Admin'])}{filter('status', ['Active','Suspended'])}
+        {filter('role','All roles',['User','Admin'])}{filter('plan','All plans',['Free','Basic','Premium'])}
+        {filter('status','All current',['Active','Suspended','Archived'])}{filter('verification','Any verification',['Verified','Unverified'])}
+        <button disabled={!filtered} onClick={() => switchView('total')} aria-label="Clear filters" title="Clear filters"><RotateCcw/>Reset</button>
+      </div>
+      <div className="ad-results ad-between">
+        <span aria-live="polite">{data ? data.total.toLocaleString() + (data.total === 1 ? ' account' : ' accounts') : error ? 'Accounts unavailable' : 'Loading accounts…'}</span>
+        <select aria-label="Sort accounts" value={filters.sort} onChange={e => change('sort', e.target.value)}>
+          <option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="email">Email A–Z</option>
+        </select>
       </div>
       {!data ? <State error={error} reload={reload}/> : !data.users.length ?
-        <div className="ad-empty">No matching accounts.<button onClick={() => { setQuery(''); setFilters({ q:'', role:'', plan:'', status:'', page:'1' }); }}>Clear filters</button></div> :
+        <div className="ad-empty">No matching accounts.{filtered && <button onClick={() => switchView('total')}>Clear filters</button>}</div> :
         <><div className="ad-table"><table>
-          <thead><tr>{['Account', 'Role', 'Plan', 'Status', 'Joined', 'Actions'].map(name => <th key={name}>{name}</th>)}</tr></thead>
+          <thead><tr>{['Account','Verification','Role','Plan','Status','Joined','Actions'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
           <tbody>{data.users.map(user => {
             const self = session.id === user.id;
-            const protectedUser = self || user.owner || (!session.owner && user.role === 'admin');
+            const protectedUser = self || user.owner || (!session.owner && user.role === 'admin') || (user.archived && !session.owner);
             return <tr key={user.id}>
-              <td><div className="ad-identity"><div className="ad-avatar">{initials(user.email)}</div>
-                <div><b title={user.email}>{user.email}</b><small>{user.verified ? 'Verified' : 'Unverified'}{self ? ' · You' : ''}</small></div></div></td>
-              <td data-label="Role">{user.owner ? 'Owner' : user.role === 'admin' ? 'Admin' : 'User'}</td>
-              <td data-label="Plan"><span className={'ad-badge ' + (user.plan === 'premium' ? 'violet' : user.plan === 'basic' ? 'blue' : '')}>{user.plan}</span>{user.manual && <small>Manual</small>}</td>
-              <td data-label="Status"><span className={'ad-status ' + (user.suspended ? 'off' : '')}>{user.suspended ? 'Suspended' : 'Active'}</span></td>
-              <td data-label="Joined">{date(user.createdAt)}</td>
-              <td>{protectedUser ? <span className="ad-protected"><ShieldCheck/>Protected</span> :
-                <button aria-label={'Manage ' + user.email} onClick={() => { select(user); setMessage(''); }}>Manage</button>}</td>
+              <td><div className="ad-identity"><span className="ad-avatar">{initials(user.email)}</span>
+                <div><b title={user.email}>{user.email}</b>{self && <small>You</small>}</div></div></td>
+              <td><span className={'ad-verification ' + (user.verified ? 'verified' : 'unverified')}>
+                {user.verified ? <BadgeCheck/> : <MailWarning/>}{user.verified ? 'Verified' : 'Unverified'}</span></td>
+              <td>{user.owner ? 'Owner' : user.role === 'admin' ? 'Admin' : 'User'}</td>
+              <td><span className={'ad-badge ' + (user.plan === 'premium' ? 'violet' : user.plan === 'basic' ? 'blue' : '')}>{user.plan}</span>{user.manual && <small>Manual</small>}</td>
+              <td><AccountStatus user={user}/></td>
+              <td>{date(user.createdAt)}</td>
+              <td><div className="ad-row-actions">
+                <button aria-label={'Activity for ' + user.email} title="View activity" onClick={() => select({ user, history:true })}><History/></button>
+                <button aria-label={(protectedUser ? 'View ' : 'Manage ') + user.email} onClick={() => { select({ user, history:false }); setMessage(''); }}>
+                  {protectedUser ? <><ShieldCheck/>View</> : <>Manage<ChevronRight/></>}</button>
+              </div></td>
             </tr>;
           })}</tbody>
         </table></div>
-        <div className="ad-pager"><span>{data.total} account{data.total === 1 ? '' : 's'}</span>
+        <div className="ad-pager"><span>{(data.page - 1) * data.limit + 1}–{(data.page - 1) * data.limit + data.users.length} of {data.total.toLocaleString()}</span>
           <button aria-label="Previous page" disabled={data.page <= 1} onClick={() => page(data.page - 1)}><ChevronLeft/></button>
-          {data.page} / {pages}
+          Page {data.page} of {pages}
           <button aria-label="Next page" disabled={data.page >= pages} onClick={() => page(data.page + 1)}><ChevronRight/></button></div></>}
     </section>
-    {selected && <Manage user={selected} close={() => select(undefined)} saved={message => {
-      select(undefined); setMessage(message); reload();
+    {selected && <AccountPanel {...selected} close={() => select(undefined)} saved={message => {
+      select(undefined); setMessage(message); refresh();
     }}/>}
   </>;
 }

@@ -157,3 +157,96 @@ test('owner privileges disappear when the configured ID is removed', async t => 
   assert.equal((await (await request(admin, '/admin/session')).json()).owner, false);
   assert.equal((await request(admin, '/admin/users/' + user + '/plan', { plan: 'basic' })).status, 403);
 });
+
+test('owner controls are protected, require confirmation and keep an audit trail', async t => {
+  const { request, lookup, logs } = await fixture(t);
+  const path = '/admin/users/' + user;
+  const account = lookup(user);
+  for (const [operation, body] of [
+    ['sessions', { revokeSessions: true }],
+    ['verification', { verified: true, confirmEmail: account.email }],
+    ['archive', { archived: true, confirmEmail: account.email }],
+  ]) {
+    assert.equal((await request(admin, path + '/' + operation, body)).status, 403);
+    assert.equal((await request(owner, '/admin/users/' + admin + '/' + operation, body)).status, 403);
+    assert.equal((await request(owner, '/admin/users/' + owner + '/' + operation, body)).status, 403);
+    assert.equal((await request(owner, path + '/' + operation, {})).status, 400);
+  }
+  assert.equal(logs.length, 0);
+  assert.equal((await request(owner, path + '/sessions', { revokeSessions: true })).status, 200);
+  assert.equal((await request(user, '/assistant/options')).status, 401);
+  assert.equal((await request(user, '/assistant/options', undefined, 1)).status, 200);
+  assert.equal(account.refreshToken, undefined);
+  assert.equal((await request(owner, path + '/verification', { verified: true, confirmEmail: 'wrong@example.test' })).status, 400);
+  assert.equal((await request(owner, path + '/verification', { verified: true, confirmEmail: account.email })).status, 200);
+  assert.equal(account.isVerified, true);
+  assert.equal(account.verificationToken, undefined);
+  assert.equal((await request(owner, path + '/verification', { verified: false })).status, 200);
+  assert.equal(account.isVerified, false);
+  assert.deepEqual(logs.map(l => l.action), ['Revoked account sessions', 'Manually verified email', 'Removed email verification']);
+});
+
+test('archiving blocks access and restoring still requires a separate reactivation', async t => {
+  const { request, lookup, logs } = await fixture(t);
+  const path = '/admin/users/' + user;
+  const target = lookup(user);
+  assert.equal((await request(owner, path + '/archive', { archived: true })).status, 400);
+  assert.equal((await request(owner, path + '/archive', { archived: true, confirmEmail: target.email })).status, 200);
+  assert.equal(target.suspended, true);
+  assert.equal(target.archived, true);
+  assert.equal(target.plan, 'basic');
+  assert.equal((await request(user, '/assistant/options')).status, 403);
+  assert.equal((await request(admin, path + '/status', { suspended: false })).status, 409);
+  assert.equal((await request(owner, path + '/role', { role: 'admin' })).status, 409);
+  assert.equal((await request(owner, path + '/archive', { archived: false })).status, 200);
+  assert.equal(target.suspended, true);
+  assert.equal(target.archived, false);
+  assert.equal((await request(user, '/assistant/options', undefined, 2)).status, 403);
+  assert.equal((await request(admin, path + '/status', { suspended: false })).status, 200);
+  assert.equal((await request(user, '/assistant/options')).status, 401);
+  assert.equal((await request(user, '/assistant/options', undefined, 3)).status, 200);
+  assert.equal(logs.length, 3);
+});
+
+test('account activity is filtered by target, and counts require current admin rights', async t => {
+  const { request } = await fixture(t);
+  assert.equal((await request(user, '/admin/users/counts')).status, 403);
+  assert.equal((await request(user, '/admin/logs?targetId=' + user)).status, 403);
+  assert.equal((await request(admin, '/admin/logs?targetId=invalid')).status, 400);
+  let filter;
+  t.mock.method(AdminLog, 'find', query => {
+    filter = query;
+    const cursor = { select: () => cursor, sort: () => cursor, limit: () => cursor, lean: async () => [] };
+    return cursor;
+  });
+  assert.equal((await request(admin, '/admin/logs?targetId=' + user)).status, 200);
+  assert.deepEqual(filter, { targetId: user });
+});
+
+test('directory filters keep the archive separate and only allow supported sort keys', async t => {
+  const { request } = await fixture(t);
+  const queries = [];
+  t.mock.method(User, 'countDocuments', async filter => {
+    queries.push(filter);
+    if (filter.archived === true) return 1;
+    return filter.suspended === true || filter.isVerified ? 2 : 7;
+  });
+  const counts = await request(admin, '/admin/users/counts');
+  assert.deepEqual(await counts.json(), { total: 7, active: 5, suspended: 2, unverified: 2, archived: 1 });
+  assert.deepEqual(queries.slice(0, 3).map(q => q.archived), Array(3).fill({ $ne: true }));
+  let filter, order;
+  t.mock.method(User, 'find', query => {
+    filter = query;
+    const cursor = { select: () => cursor, sort: s => { order = s; return cursor; },
+      skip: () => cursor, limit: () => cursor, lean: async () => [] };
+    return cursor;
+  });
+  const search = await request(admin, '/admin/users?q=' + user + '&role=user&verification=unverified&status=active&sort=email');
+  assert.equal(search.status, 200);
+  assert.deepEqual(filter, { archived: { $ne: true }, suspended: { $ne: true }, isVerified: { $ne: true },
+    $and: [{ _id: user }], role: 'user', _id: { $ne: owner } });
+  assert.deepEqual(order, { email: 1, _id: 1 });
+  assert.equal((await request(admin, '/admin/users?status=archived&sort=unknown')).status, 200);
+  assert.deepEqual(filter, { archived: true });
+  assert.deepEqual(order, { createdAt: -1, _id: -1 });
+});

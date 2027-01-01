@@ -10,8 +10,8 @@ async function checkOwner() {
   }
   await mongoose.connect(process.env.MONGO_URI);
   const user = await mongoose.connection.collection('users').findOne(
-    { _id: new mongoose.Types.ObjectId(id) }, { projection: { suspended: 1 } });
-  if (!user || user.suspended) throw new Error('The configured owner must be an existing active account.');
+    { _id: new mongoose.Types.ObjectId(id) }, { projection: { suspended: 1, archived: 1 } });
+  if (!user || user.suspended || user.archived) throw new Error('The configured owner must be an existing active account.');
   console.log('Owner account found. Restart the backend and sign in again.');
 }
 
