@@ -52,7 +52,7 @@ async function background(req: AuthRequest) {
 }
 
 router.post('/analyze-screen', optionalAuthMiddleware, async (req: AuthRequest, res: Response) => {
-  const { image, userInstruction, model } = req.body;
+  const { image, userInstruction, model, answerLength } = req.body;
   if (typeof image !== 'string' ||
       !/^(?:(?:data:image\/png;base64,)?iVBORw0KGgo|data:image\/jpeg;base64,\/9j\/)/.test(image)) {
     return res.status(400).json({ message: 'Capture a PNG or JPEG screenshot and try again.' });
@@ -60,18 +60,18 @@ router.post('/analyze-screen', optionalAuthMiddleware, async (req: AuthRequest, 
   if (image.length > 16 * 1024 * 1024) return res.status(413).json({ message: 'Choose a smaller window to analyze.' });
   try {
     const analysis = await OpenAIService.analyzeScreen(image, await background(req),
-      typeof userInstruction === 'string' ? userInstruction.slice(0, 4000) : '', model);
+      typeof userInstruction === 'string' ? userInstruction.slice(0, 4000) : '', model, answerLength);
     res.json({ success: true, analysis });
   } catch (error) { reportFailure(res, error); }
 });
 
 router.post('/ask', optionalAuthMiddleware, async (req: AuthRequest, res: Response) => {
-  const { question, model } = req.body;
+  const { question, model, answerLength } = req.body;
   if (typeof question !== 'string' || !question.trim()) {
     return res.status(400).json({ message: 'Question is required' });
   }
   try {
-    const answer = await OpenAIService.answerAssistantQuery(question, await background(req), model);
+    const answer = await OpenAIService.answerAssistantQuery(question, await background(req), model, answerLength);
     res.json({ success: true, answer });
   } catch (error) { reportFailure(res, error); }
 });

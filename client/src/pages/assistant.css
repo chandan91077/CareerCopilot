@@ -105,14 +105,17 @@
 .cc-shell .cc-primary { background: #c4afff; color: #22113d; font-weight: 650; }
 .cc-shell .cc-primary:hover:not(:disabled) { background: #dacaff; color: #281549; }
 .cc-outline { border: 1px solid var(--cc-border); }
+.cc-prompt { flex-wrap: wrap; margin-bottom: 16px; }
 .cc-question {
-  margin: 0 0 16px auto; width: fit-content; max-width: 87%; background: #a67aff20;
+  margin-left: auto; width: fit-content; max-width: 87%; background: #a67aff20;
   color: #e9e0ff; padding: 7px 13px; border-radius: 13px 13px 3px 13px;
   font-size: .9em; overflow-wrap: anywhere;
 }
 .cc-answer { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cc-answer pre { padding: 14px; border-radius: 10px; background: #0005; overflow-x: auto; margin-top: 12px; font-size: .9em; }
-.cc-answer .cc-row { margin-top: 14px; }
+.cc-answer .cc-row { margin-top: 14px; flex-wrap: wrap; }
+.cc-answer > .cc-soft, .cc-answer details { margin-top: 8px; }
+.cc-answer summary { color: var(--cc-accent); font-size: 13px; cursor: pointer; }
 .cc-error, .cc-failure, .cc-settings [role="alert"] { color: #ffb3ae; }
 .cc-error { padding: 4px 14px; background: #ff718016; font-size: 12px; display: flex; justify-content: space-between; align-items: center; }
 .cc-line { padding: 8px 0; border-bottom: 1px solid var(--cc-border); }
@@ -132,6 +135,9 @@
 .cc-shell option { color: #eee; background: #1b1b24; }
 .cc-shell :is(input, select, textarea) { accent-color: var(--cc-accent); outline-color: var(--cc-accent); }
 .cc-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: 17px; }
+.cc-length { display: flex; padding: 3px; border: 1px solid var(--cc-border); border-radius: 12px; background: #0002; }
+.cc-length button { flex: 1; }
+.cc-shell .cc-length button[aria-pressed="true"] { background: #c4afff; color: #22113d; }
 .cc-settings :is(output, kbd) { color: var(--cc-accent); }
 .cc-settings .cc-check { display: flex; align-items: center; gap: 9px; overflow-wrap: anywhere; }
 .cc-test meter { flex: 1; height: 14px; margin: 0 8px; }
@@ -164,7 +170,7 @@
   .cc-top, .cc-toolbar { padding: 6px; }
   .cc-top button, .cc-shell .cc-tabs button { font-size: 11px; padding: 6px; gap: 4px; }
   .cc-shell .cc-scroll { padding: 12px; }
-  .cc-compose select { max-width: 74px; }
+  .cc-compose select { max-width: 74px; margin-right: 3px; padding-inline: 3px; }
   .cc-compose button { padding: 5px; }
   .cc-shell .cc-tabs { padding: 4px 8px; }
   .cc-two { gap: 10px; grid-template-columns: minmax(0, 1fr); }
@@ -183,6 +189,9 @@
   .cc-top .cc-inline small { display: none; }
 }
 @media (max-width: 495px) {
+  .cc-compose { flex-wrap: wrap; row-gap: 6px; }
+  .cc-compose input { order: -1; flex: 1 0 100%; border-left: none; padding: 4px 5px; }
+  .cc-compose select:first-of-type { margin-left: auto; }
   .cc-top .cc-inline:has(.cc-source) { width: 100%; justify-content: space-between; }
   .cc-top .cc-opacity output { display: inline; }
   .cc-top .cc-opacity input { width: 18vw; }

@@ -1,6 +1,12 @@
 import OpenAI from 'openai';
 
-type ChatMessage = OpenAI.Chat.Completions.ChatCompletionMessageParam;
+interface AssistantRequest {
+  system: string;
+  content: OpenAI.Chat.Completions.ChatCompletionUserMessageParam['content'];
+  model?: string;
+  screen?: boolean;
+  answerLength?: unknown;
+}
 type Id = 'gemini' | 'openai' | 'anthropic' | 'groq';
 interface Provider {
   id: Id;
@@ -65,9 +71,32 @@ function parseAnswer(content: string, screen: boolean) {
   return data;
 }
 
+// The word targets apply to speech, while the token ceiling must also allow
+// for reasoning, the JSON envelope, the detected question and complete code.
+function answerPolicy(value: unknown) {
+  switch (value) {
+    case 'short': return {
+      instruction: 'Use 1–2 natural sentences, at most 40 words. Lead with the answer and give only the essential reason. Skip headings, filler, lists and unsolicited examples.',
+      tokens: 2048,
+    };
+    case 'medium': return {
+      instruction: 'Aim for 60–100 words. Give the answer first, explain how it works and give one relevant example.',
+      tokens: 3072,
+    };
+    case 'long': return {
+      instruction: 'Aim for 150–250 words. Start with the answer, then explain in depth with a concrete example and relevant trade-offs or edge cases. Avoid repetition.',
+      tokens: 4096,
+    };
+    case undefined: return { instruction: 'Follow the requested length, otherwise give a concise explanation.', tokens: 4096 };
+    default: throw new AssistantError(400, 'Choose short, medium or long for the answer length.');
+  }
+}
+
 // Keep retries inside the UI timeout. A manual selection never sends content to
 // another provider. Auto may continue after an unavailable or malformed reply.
-export async function assistantCompletion(messages: ChatMessage[], model = '', screen = false) {
+export async function assistantCompletion({ system, content, model = '', screen = false, answerLength }: AssistantRequest) {
+  const policy = answerPolicy(answerLength);
+  const guidance = 'Write the "' + (screen ? 'hint' : 'text') + '" field as an answer the candidate can say aloud. ' + policy.instruction;
   const providers = configured().filter(p => !model || p.model === model);
   if (!providers.length) throw new AssistantError(model ? 400 : 503,
     model ? 'Model unavailable. Select Auto or reload the model list.' : 'No AI provider is configured on this server.');
@@ -82,7 +111,11 @@ export async function assistantCompletion(messages: ChatMessage[], model = '', s
     try {
       const result = await client.chat.completions.create({
         model: screen ? provider.visionModel : provider.model,
-        messages, max_tokens: 4096,
+        messages: [
+          { role: 'system', content: system + '\n' + guidance },
+          { role: 'user', content },
+        ],
+        max_tokens: policy.tokens,
         ...(id === 'openai' || id === 'gemini' ? { response_format: { type: 'json_object' as const } } : {}),
       });
       return parseAnswer(result.choices[0]?.message.content || '', screen);

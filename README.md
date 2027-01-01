@@ -91,6 +91,14 @@ Flow:
 3. With everyone's permission, press **Listen** and check for **Live**. Play a spoken question and allow a short pause. The green meter shows input. **Transcript** shows recognized words. **Settings → Speech** controls automatic answers. Switching sources during a live session restarts capture on the selected source. Changing the microphone device, language or pause length stops capture.
 4. **Analyze** or **Ctrl + Enter** previews one screenshot. Choose a model and press **Send** to upload that image or **Esc** to discard it. If analysis fails, **Retry screenshot** resends the same capture using the current model. The most recent failed request is kept in memory until the next question or session reset. Sharing and listening have separate stop controls. Hiding the overlay keeps both running.
 
+### Interview answer length
+
+Choose **Short**, **Medium** or **Long** beside the model menu or under **Settings → Style → Answer length**. The choice is saved on this device and applies to typed questions, spoken questions and screenshots. **Font size** changes only the text on screen.
+
+- **Short** is the default for new users. It asks for one or two spoken sentences, up to 40 words. Expand **Code** separately for coding questions.
+- **Medium** asks for 60–100 words with an example. **Long** asks for 150–250 words with more detail. Actual responses vary by model.
+- **Show full answer** expands an overlong response locally. **Copy all** includes the entire response and code. To generate a different version, change the length and press **Rewrite** beside the question. This sends the question and previous explanation to the selected model, keeps the original in history and does not upload the screenshot again.
+
 ### Assistant provider configuration
 
 Configure keys on the backend only. On Render, use the service's **Environment** settings and deploy the updated server. For local development, use `server/.env` and restart the server. Each provider is optional.

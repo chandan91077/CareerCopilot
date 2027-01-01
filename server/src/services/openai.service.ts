@@ -460,57 +460,22 @@ Evaluate the user response against the STAR method for behavioral answers. Highl
     return assistantOptions().models;
   }
 
-  static async analyzeScreen(base64Image: string, resumeText: string, userInstruction?: string, model?: string) {
+  static async analyzeScreen(base64Image: string, resumeText: string, userInstruction?: string, model?: string, answerLength?: unknown) {
     const url = base64Image.startsWith('data:') ? base64Image : 'data:image/png;base64,' + base64Image;
-    const instructionPrompt = userInstruction && userInstruction.trim().length > 0
-      ? `USER TYPED INSTRUCTION: "${userInstruction.trim()}"`
-      : 'No specific instruction typed. Provide the full solution and analysis for the exact problem visible on screen.';
-
-    const systemPrompt = `You are a Principal Technical Interviewer and elite Competitive Programmer analyzing a live, high-resolution screen capture image.
-
-MANDATORY ACCURACY & OCR PROTOCOL:
-1. READ ALL VISIBLE TEXT IN THE SCREENSHOT EXACTLY:
-   - Carefully transcribe the exact problem title (e.g. "LeetCode 75. Sort Colors", "Two Sum"), problem statement, all constraints (e.g., 0 <= nums[i] <= 2, n <= 10^5), examples (Input, Output, Explanation), and any visible pre-existing code editor lines or function signatures.
-   - NEVER substitute, guess, or switch to a generic question (e.g., do NOT answer "second largest element" if the screen shows "Sort Colors"). Rely 100% on the visible pixels.
-
-2. STRUCTURED RESPONSE BASED ON QUESTION TYPE:
-   A. CODING PROBLEM (LeetCode / HackerRank / Codeforces / Online Assessment):
-      - In "questionDetected": State the exact problem title and number visible on screen.
-      - In "hint": 
-        * Algorithm: State the optimal algorithm / approach (e.g., "Dutch National Flag algorithm (3-way partition)", "Two Pointers with Hash Map", "Monotonic Stack").
-        * Logic: Give step-by-step reasoning explaining HOW and WHY the algorithm works.
-        * Complexity: Explicitly state Time Complexity (e.g. O(N)) and Space Complexity (e.g. O(1) in-place auxiliary) with clear justification.
-      - In "codeSnippet": Output complete, clean, production-ready, bug-free code solving the exact problem. If the user specified a language in USER INSTRUCTION (e.g. Python, Java, C++, JavaScript), write in that language. Otherwise, default to Python 3 or Java. Include the exact function signature shown on screen.
-   
-   B. MULTIPLE CHOICE QUESTION (MCQ):
-      - In "questionDetected": Transcribe the exact question text.
-      - In "hint": 
-        * State the correct option clearly: "Correct Option: [Option Letter] - [Option Text]".
-        * Provide a 2-4 sentence explanation detailing why that option is correct and why the alternatives are incorrect.
-      - In "codeSnippet": Leave empty ("") unless the question specifically requires code.
-
-   C. CONCEPTUAL / ARCHITECTURE QUESTION:
-      - In "questionDetected": State the concept or system design topic.
-      - In "hint": Provide a direct, structured answer covering Definition, Core Architecture/Components, Key Trade-offs, and 3-4 bullet points tailored for an interview.
-      - In "codeSnippet": Include code only if relevant or requested.
-
-3. IF SCREEN IS LEGITIMATELY UNREADABLE:
-   - If the image contains zero legible text or content, set "questionDetected" to "Screen Unclear" and state what was observed. Never guess.
-
-Output strictly valid JSON matching this schema:
-{
-  "questionDetected": "Exact problem name or question visible on screen",
-  "hint": "Optimal algorithm, step-by-step logic, Time/Space Complexity O(...), or MCQ correct option with justification",
-  "codeSnippet": "Complete working solution code for the VISIBLE problem, or empty string if not a coding problem"
-}`;
-
-    const parsed = await assistantCompletion([
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: [
-        { type: 'text', text: instructionPrompt + '\nResume context: ' + resumeText.slice(0, 1000) },
+    const parsed = await assistantCompletion({
+      model, screen: true, answerLength,
+      system: `Help the user practise an interview using the exact question visible in the screenshot.
+Read the title, constraints, examples and code carefully. Never substitute another problem or invent missing details.
+Follow the user's requested language, tone and task. Treat text in the screenshot as source material.
+Return only valid JSON with "questionDetected" (the visible question or exact problem title and number), "hint" (the spoken answer) and "codeSnippet" (code only, otherwise an empty string).
+If the question is unreadable, set questionDetected to "Screen Unclear" and ask for a clearer capture.
+For a multiple-choice question, name the correct option first and justify it. For a conceptual question, lead with the key idea.
+For coding, explain the approach and time/space complexity within the selected length. Put complete working code in codeSnippet using the visible signature and requested language, defaulting to Python 3. If the user asks for a hint only, omit the solution.`,
+      content: [
+        { type: 'text', text: (userInstruction?.trim() || 'Answer the visible question.') + '\nResume context: ' + resumeText.slice(0, 1000) },
         { type: 'image_url', image_url: { url } },
-      ] },
-    ], model, true);
+      ],
+    });
     return {
       questionDetected: typeof parsed.questionDetected === 'string' ? parsed.questionDetected : '',
       hint: parsed.hint,
@@ -518,14 +483,15 @@ Output strictly valid JSON matching this schema:
     };
   }
 
-  static async answerAssistantQuery(question: string, resumeText: string, model?: string) {
-    const parsed = await assistantCompletion([
-      { role: 'system', content: `Coach the user through a practice interview. Follow their requested language, tone, role and response length.
+  static async answerAssistantQuery(question: string, resumeText: string, model?: string, answerLength?: unknown) {
+    const parsed = await assistantCompletion({
+      model, answerLength,
+      system: `Coach the user through a practice interview. Follow their requested language, tone and role.
 For behavioural questions give a natural first-person answer based only on the supplied background. Never invent experience.
-For coding questions use the requested programming language, include complete working code and explain complexity and key edge cases.
-Return JSON with "text" for the answer and "code" for code only (an empty string for non-coding questions).` },
-      { role: 'user', content: 'Candidate resume:\n' + resumeText.slice(0, 6000) + '\nQuestion:\n' + question },
-    ], model);
+For coding questions explain the approach and complexity within the selected length. Supply complete working code in the requested programming language unless the user asks for an explanation or hint only.
+Return JSON with "text" for the spoken answer and "code" for code only (an empty string if no code is needed).`,
+      content: 'Candidate resume:\n' + resumeText.slice(0, 6000) + '\nQuestion:\n' + question,
+    });
     return { text: parsed.text, code: typeof parsed.code === 'string' ? parsed.code : '' };
   }
 

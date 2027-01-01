@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AudioLines, SlidersHorizontal, UserRound, Languages, Keyboard, Scan, RotateCcw } from 'lucide-react';
 import { SoundOptions, sources } from '../../services/voice';
+import { AnswerLength, answerLengths, lengthGuidance, readAnswerLength } from '../../services/answerLength';
 import type { useVoice } from '../../services/useVoice';
 
 export interface Preferences extends SoundOptions {
@@ -10,7 +11,7 @@ export interface Preferences extends SoundOptions {
   theme: string;
   opacity: number;
   font: number;
-  detail: string;
+  answerLength: AnswerLength;
   tone: string;
   autoAnswer: boolean;
   vision: string;
@@ -20,7 +21,7 @@ export const defaults: Preferences = {
   source: 'mic', device: '', gain: 100, pauseMs: 1000, language: 'auto',
   persona: 'Job interview', instructions: '', useResume: true,
   theme: 'graphite', opacity: 96, font: 15,
-  detail: 'Balanced', tone: 'Professional', autoAnswer: true, vision: 'Explain the question',
+  answerLength: 'short', tone: 'Professional', autoAnswer: true, vision: 'Explain the question',
 };
 
 export const languages: Record<string, string> = { auto: 'Auto-detect', en: 'English', hi: 'Hindi' };
@@ -32,7 +33,8 @@ export function readSettings(): Preferences {
     const stored = JSON.parse(localStorage.getItem('cc:preferences:v1') || '{}');
     if (stored.source && !Object.prototype.hasOwnProperty.call(sources, stored.source)) return defaults;
     if (stored.opacity !== undefined && (!Number.isFinite(stored.opacity) || stored.opacity < 30 || stored.opacity > 100)) stored.opacity = defaults.opacity;
-    return { ...defaults, ...stored, instructions: '' };
+    const { detail, ...preferences } = stored;
+    return { ...defaults, ...preferences, answerLength: readAnswerLength(preferences.answerLength ?? detail), instructions: '' };
   } catch { return defaults; }
 }
 
@@ -111,15 +113,29 @@ export function PreferencesPanel({ tab, selectTab, settings: s, patch, voice, re
           Use my latest résumé · {resume || 'Upload a résumé on the dashboard'}</label>
       </>}
       {tab === 'Style' && <>
+        <div className="cc-two">
+          <div>
+            <strong>Answer length</strong>
+            <p className="cc-hint">{lengthGuidance[s.answerLength]}</p>
+          </div>
+          <div className="cc-length" role="group" aria-label="Answer length">
+            {(Object.keys(answerLengths) as AnswerLength[]).map(length =>
+              <button key={length} aria-pressed={s.answerLength === length} onClick={() => patch({ answerLength: length })}>
+                {answerLengths[length]}
+              </button>)}
+          </div>
+        </div>
+        <div className="cc-two">
+          {slider('font', 'Font size', 12, 23, 1, ' px')}
+          {slider('opacity', 'Overlay opacity', 30, 100, 1, '%')}
+        </div>
         {choice('theme', 'Theme', { graphite: 'Graphite', black: 'Pure black', midnight: 'Midnight blue' })}
-        {slider('opacity', 'Overlay opacity', 30, 100, 1, '%')}
-        {slider('font', 'Answer size', 12, 23, 1, ' px')}
       </>}
       {tab === 'Speech' && <>
         {choice('language', 'Recognition and answer language', languages)}
         <div className="cc-two">
           {choice('tone', 'Tone', ['Professional', 'Conversational', 'Technical'])}
-          {choice('detail', 'Answer length', ['Concise', 'Balanced', 'Detailed'])}
+          {choice('answerLength', 'Answer length', answerLengths)}
         </div>
         <label className="cc-check"><input type="checkbox" checked={s.autoAnswer} onChange={e => patch({ autoAnswer: e.target.checked })}/>
           Answer spoken questions automatically</label>
