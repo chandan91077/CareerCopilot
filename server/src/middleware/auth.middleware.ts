@@ -40,9 +40,9 @@ export async function authMiddleware(req: AuthRequest, res: Response, next: Next
   }
   try {
     const account = await User.findById(decoded.id)
-      .select('email role plan planOverride suspended sessionVersion').lean();
+      .select('email role plan planOverride suspended archived sessionVersion').lean();
     if (!account) return res.status(401).json({ message: 'Account unavailable.' });
-    if (account.suspended) return res.status(403).json({ message: 'Account suspended. Contact support.' });
+    if (account.suspended || account.archived) return res.status(403).json({ message: 'Account suspended. Contact support.' });
     if ((decoded.version ?? 0) !== (account.sessionVersion ?? 0)) {
       return res.status(401).json({ message: 'Your access changed. Sign in again.' });
     }

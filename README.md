@@ -233,11 +233,16 @@ _Port mapping: Client dashboard mounts on port `5173`._
 | --- | --- |
 | User | Own workspace only. No admin access. |
 | Admin | View overview, user list, activity and AI prompts. Search and filter users. Suspend or reactivate ordinary accounts. |
-| Owner | All admin permissions, plus grant and remove admin access, set Free, Basic or Premium overrides on ordinary accounts, restore the subscription plan, and edit AI prompts. |
+| Owner | All admin permissions, plus assign or remove admin roles, manage plan access and email verification, revoke sessions, archive or restore accounts, and edit AI prompts. |
 
-Open **Users → Manage** to review and confirm each change. Your own account and the owner are protected. Remove admin access before suspending an admin or changing their plan. Role changes and suspension invalidate previous sessions. The assistant requires sign-in and a working database for its account checks.
+Under **Users**, select a count to open that group. Current users excludes the archive. Search by email or full account ID. Combine the role, plan, status and verification filters and sort by join date or email. **Reset** clears the filters.
 
-Suspension preserves account history. A manual plan changes the account tier and blocks new checkouts until **Use subscription** is restored. These actions do not charge, refund, cancel existing billing, or create usage quotas. **Activity** shows the last 100 logged admin changes.
+Open **Manage** for account controls or use the history icon for the selected account's last 100 admin changes. **View** identifies a protected account. Confirm each change before saving. Your own account and the owner are protected. Remove admin access before suspending an admin or changing their plan. Role changes and suspension invalidate previous sessions. The assistant requires sign-in and a working database for its account checks.
+
+- **Sign out all** invalidates existing sessions on the next protected request and ends hosted shares. The user can sign in again.
+- **Verify email** is a manual override. Independently confirm control of the mailbox first. Entering the address confirms the target and does not send a verification message.
+- **Archive** blocks access and retains records. Type the account email to confirm. To reverse this, choose **Archived → Manage → Restore**, then **Suspended → Manage → Reactivate** when sign-in should resume.
+- Under **Plan access**, choose Free, Basic, Premium or **Use subscription** and select **Change plan**. A manual plan changes the account tier and blocks new checkouts until **Use subscription** is restored. These actions do not charge, refund, cancel existing billing, or create usage quotas. **Activity** shows the last 100 logged admin changes.
 
 The main website includes the admin console. To run the separate admin app locally, install its dependencies and launch it on port 5174 from the repository root.
 
