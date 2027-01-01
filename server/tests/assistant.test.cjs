@@ -93,3 +93,35 @@ test('a rejected Whisper key is reported safely, with no unrequested Gemini uplo
     err => err.status === 502 && /key/.test(err.message) && !err.message.includes('private'));
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test('typed, spoken and screen answers use the selected length for prose', async t => {
+  const calls = prepare(t, ['OPENAI']);
+  const budgets = [];
+  for (const [length, guidance] of [
+    ['short', /1–2 natural sentences, at most 40 words/],
+    ['medium', /60–100 words/],
+    ['long', /150–250 words/],
+  ]) {
+    await OpenAIService.answerAssistantQuery('Explain encapsulation', '', '', length);
+    await OpenAIService.analyzeScreen(png, '', 'Explain the question', '', length);
+    const [text, screen] = calls.slice(-2).map(call => call.body);
+    assert.match(text.messages[0].content, /"text" field/);
+    assert.match(screen.messages[0].content, /"hint" field/);
+    for (const body of [text, screen]) assert.match(body.messages[0].content, guidance);
+    assert.equal(text.max_tokens, screen.max_tokens);
+    budgets.push(text.max_tokens);
+  }
+  assert.ok(budgets[0] < budgets[1] && budgets[1] < budgets[2]);
+  assert.equal(calls.length, 6);
+});
+
+test('missing length respects older clients and invalid lengths never reach a provider', async t => {
+  const calls = prepare(t, ['OPENAI']);
+  await OpenAIService.answerAssistantQuery('Concise length. What is SQL?', '');
+  assert.match(calls[0].body.messages[0].content, /Follow the requested length/);
+  for (const length of ['invalid', '__proto__', ['long'], 42, null]) {
+    await assert.rejects(OpenAIService.answerAssistantQuery('Question', '', '', length), { status: 400 });
+    await assert.rejects(OpenAIService.analyzeScreen(png, '', '', '', length), { status: 400 });
+  }
+  assert.equal(calls.length, 1);
+});

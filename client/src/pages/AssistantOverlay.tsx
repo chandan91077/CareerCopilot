@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Sparkles, ChevronLeft, ChevronRight, ArrowUp, Pause, Play, MonitorUp, Settings2, History,
@@ -12,20 +12,36 @@ import { useVoice } from '../services/useVoice';
 import { sources, Source } from '../services/voice';
 import api from '../services/api';
 import { AssistantOptions, modelChoices, requestFailure, screenPayload } from '../services/assistant';
+import { AnswerLength, answerLengths, answerPreview, lengthGuidance, readAnswerLength } from '../services/answerLength';
 import './assistant.css';
 
 interface Answer {
   question: string;
+  length: AnswerLength;
   text: string;
   time: string;
   code?: string;
   pending?: boolean;
   failed?: boolean;
 }
+type Draft = Pick<Answer, 'text' | 'code'>;
 type Panel = 'assistant' | 'transcript' | 'activity' | 'settings' | 'share';
 const clock = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const format = (value: number) => String(value).padStart(2, '0');
 const desktop = (window as any).electronAPI;
+
+const AnswerBody = memo(function AnswerBody({ answer }: { answer: Answer }) {
+  const [expanded, setExpanded] = useState(false);
+  const preview = answerPreview(answer.text, answer.length);
+  const code = answer.code && <pre><code>{answer.code}</code></pre>;
+  return <>
+    <div>{expanded ? answer.text : preview}</div>
+    {preview !== answer.text && <button className="cc-soft" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {expanded ? 'Show less' : 'Show full answer'}
+    </button>}
+    {code && (answer.length === 'short' ? <details><summary>Code</summary>{code}</details> : code)}
+  </>;
+});
 
 async function captureBrowser() {
   if (!navigator.mediaDevices?.getDisplayMedia) throw new Error('Open the app over HTTPS or localhost to capture a screen.');
@@ -58,7 +74,7 @@ export default function AssistantOverlay() {
   const choices = modelChoices(options);
   const [model, setModel] = useState('');
   const [nativeOpacity, setNativeOpacity] = useState(!!desktop?.setWindowOpacity && desktop.platform === 'win32');
-  const retry = useRef<{ id: number; question: string; screenshot: string }>();
+  const retry = useRef<{ id: number; question: string; screenshot: string; draft?: Draft }>();
   const [history, setHistory] = useState<Answer[]>([]);
   const [index, setIndex] = useState(0);
   const [captions, setCaptions] = useState<{ source: string; text: string; time: string }[]>([]);
@@ -102,20 +118,21 @@ export default function AssistantOverlay() {
     open('settings');
   }
 
-  async function ask(question: string, screenshot = '') {
+  async function ask(question: string, screenshot = '', draft?: Draft) {
     retry.current = undefined;
     const id = answerCount.current++;
     const time = clock();
     const label = question || settings.vision;
-    const item = { question: label, time, text: '', pending: true };
+    const length = settings.answerLength;
+    const item = { question: label, length, time, text: '', pending: true };
     setHistory(previous => [...previous, item]);
     setIndex(id);
     const controller = new AbortController();
     requests.current.add(controller);
     const preference = [
-      settings.persona, settings.tone + ' tone', settings.detail + ' length',
+      settings.persona, settings.tone + ' tone',
       settings.language === 'auto' ? 'Answer in the question’s language' : 'Answer in ' + languages[settings.language],
-      settings.instructions,
+      settings.instructions, lengthGuidance[length],
     ].filter(Boolean).join('. ');
     function update(changes: Partial<Answer>) {
       if (controller.signal.aborted) return;
@@ -126,20 +143,23 @@ export default function AssistantOverlay() {
         throw new Error('This backend only supports Auto for screenshots. Choose Auto or update the server.');
       }
       const capture = screenshot ? await screenPayload(screenshot, !!options?.imageFormats?.includes('jpeg')) : '';
-      const prompt = preference + '\n\n' + label;
+      // Rewrites use the existing explanation, never a second screenshot upload.
+      const prompt = preference + '\n\n' + label + (draft
+        ? '\nRewrite this previous answer at the selected length. Keep the facts and omit code.\n' + draft.text
+        : '');
       const { data } = await api.post(screenshot ? '/assistant/analyze-screen' : '/assistant/ask', {
-        useResume: settings.useResume, model,
+        useResume: settings.useResume, model, answerLength: length,
         ...(screenshot ? { image: capture, userInstruction: prompt } : { question: prompt }),
       }, { signal: controller.signal, timeout: 75000 });
       const result = screenshot ? data?.analysis : data?.answer;
       if (!result || !(result.hint || result.text)) throw new Error('No answer returned. Check the backend version or choose a different model.');
       update({
         question: screenshot && !question ? result.questionDetected || label : label,
-        text: result.hint || result.text, code: result.codeSnippet || result.code,
+        text: (result.hint || result.text).trim(), code: draft ? draft.code : result.codeSnippet || result.code,
       });
     } catch (error: any) {
       if (controller.signal.aborted) return;
-      if (id === answerCount.current - 1) retry.current = { id, question, screenshot };
+      if (id === answerCount.current - 1) retry.current = { id, question, screenshot, draft };
       update({ failed: true, text: requestFailure(error, screenshot ? 'Screen analysis' : 'AI answer') });
     } finally {
       requests.current.delete(controller);
@@ -321,16 +341,21 @@ export default function AssistantOverlay() {
               </div>
               <small>Live audio goes to the transcription service. Test input stays on this device.</small>
             </div> : <>
-              <div className="cc-question">{current.question}</div>
+              <div className="cc-row cc-prompt">
+                {!current.pending && !current.failed && current.length !== settings.answerLength &&
+                  <button className="cc-soft" onClick={() => void ask(current.question, '', current)}>
+                    Rewrite · {answerLengths[settings.answerLength]}
+                  </button>}
+                <div className="cc-question">{current.question}</div>
+              </div>
               {current.pending ? <p className="cc-inline cc-hint"><LoaderCircle className="animate-spin"/>Thinking…</p> :
                 <article className={'cc-answer' + (current.failed ? ' cc-failure' : '')}>
-                  {current.text}
-                  {current.code && <pre><code>{current.code}</code></pre>}
+                  {current.failed ? current.text : <AnswerBody answer={current}/>}
                   <div className="cc-row">
-                    <small>{current.time}</small>
+                    <small>{current.time} · {answerLengths[current.length]}</small>
                     {current.failed && retry.current?.id === index && <button onClick={() => {
                       const request = retry.current;
-                      if (request) void ask(request.question, request.screenshot);
+                      if (request) void ask(request.question, request.screenshot, request.draft);
                     }}>{retry.current.screenshot ? 'Retry screenshot' : 'Retry'}</button>}
                     <button onClick={async () => {
                       try {
@@ -338,7 +363,7 @@ export default function AssistantOverlay() {
                         setCopied(true);
                         setTimeout(() => setCopied(false), 1400);
                       } catch { setNotice('Clipboard unavailable. Select the answer to copy it.'); }
-                    }}>{copied ? <Check/> : <Copy/>}{copied ? 'Copied' : 'Copy'}</button>
+                    }}>{copied ? <Check/> : <Copy/>}{copied ? 'Copied' : 'Copy all'}</button>
                   </div>
                 </article>}
             </>}
@@ -378,6 +403,10 @@ export default function AssistantOverlay() {
         <button type="button" aria-label="Next answer" disabled={index >= history.length - 1} onClick={() => move(1)}><ChevronRight/></button>
         <input aria-label="Question" value={input} onChange={e => setInput(e.target.value)} maxLength={5000}
           placeholder={image ? settings.vision : 'Ask a question…'}/>
+        <select aria-label="Answer length" title={lengthGuidance[settings.answerLength]} value={settings.answerLength}
+          onChange={e => patch({ answerLength: readAnswerLength(e.target.value) })}>
+          {Object.entries(answerLengths).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
         <select value={model} aria-label="Answer model" title="Answer model" onChange={e => setModel(e.target.value)}>
           <option value="">Auto</option>
           {choices.map(({ id, label, model: value }) => <option key={id} disabled={!value} value={value || 'off-' + id}>
