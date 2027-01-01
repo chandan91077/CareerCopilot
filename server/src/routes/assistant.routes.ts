@@ -1,7 +1,7 @@
 import { Router, Response } from 'express';
 import multer from 'multer';
 import OpenAI from 'openai';
-import { authMiddleware, optionalAuthMiddleware, AuthRequest } from '../middleware/auth.middleware';
+import { authMiddleware, AuthRequest } from '../middleware/auth.middleware';
 import { OpenAIService } from '../services/openai.service';
 import { AssistantError, assistantOptions } from '../services/assistantProviders';
 import { Resume } from '../models';
@@ -22,7 +22,7 @@ router.get('/options', authMiddleware, (_req, res) => {
 });
 
 // GET /assistant/groq-models - List live active models from Groq
-router.get('/groq-models', async (req: AuthRequest, res: Response) => {
+router.get('/groq-models', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     const groqKey = process.env.GROQ_API_KEY || process.env.GROK_API_KEY;
     if (!groqKey) return res.json({ success: false, message: 'No GROQ_API_KEY found in server env' });
@@ -38,8 +38,7 @@ router.get('/groq-models', async (req: AuthRequest, res: Response) => {
   }
 });
 
-// Guest requests never use another candidate's resume. A missing database
-// should not interrupt transcription or unpersonalised coaching.
+// Resume access is optional for signed-in users.
 async function background(req: AuthRequest) {
   if (!req.user?.id || req.body.useResume === false || Resume.db.readyState !== 1) return '';
   try {
@@ -51,7 +50,7 @@ async function background(req: AuthRequest) {
   }
 }
 
-router.post('/analyze-screen', optionalAuthMiddleware, async (req: AuthRequest, res: Response) => {
+router.post('/analyze-screen', authMiddleware, async (req: AuthRequest, res: Response) => {
   const { image, userInstruction, model, answerLength } = req.body;
   if (typeof image !== 'string' ||
       !/^(?:(?:data:image\/png;base64,)?iVBORw0KGgo|data:image\/jpeg;base64,\/9j\/)/.test(image)) {
@@ -65,7 +64,7 @@ router.post('/analyze-screen', optionalAuthMiddleware, async (req: AuthRequest, 
   } catch (error) { reportFailure(res, error); }
 });
 
-router.post('/ask', optionalAuthMiddleware, async (req: AuthRequest, res: Response) => {
+router.post('/ask', authMiddleware, async (req: AuthRequest, res: Response) => {
   const { question, model, answerLength } = req.body;
   if (typeof question !== 'string' || !question.trim()) {
     return res.status(400).json({ message: 'Question is required' });
@@ -76,7 +75,7 @@ router.post('/ask', optionalAuthMiddleware, async (req: AuthRequest, res: Respon
   } catch (error) { reportFailure(res, error); }
 });
 
-router.post('/transcribe', optionalAuthMiddleware, upload.single('audio'), async (req: AuthRequest, res: Response) => {
+router.post('/transcribe', authMiddleware, upload.single('audio'), async (req: AuthRequest, res: Response) => {
   if (!req.file?.size) return res.status(400).json({ message: 'No audio file uploaded.' });
   const language = req.body.language || 'auto';
   if (!['auto', 'en', 'hi'].includes(language)) return res.status(400).json({ message: 'Unsupported speech language.' });

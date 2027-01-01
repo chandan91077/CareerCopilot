@@ -18,6 +18,8 @@ services:
       - "5000:5000"
     environment:
       - PORT=5000
+      - ADMIN_OWNER_ID=${ADMIN_OWNER_ID:-}
+      - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:-}
       - MONGO_URI=mongodb://database:27017/ai-interview-platform
       - JWT_SECRET=${JWT_SECRET}
       - TURN_URLS=${TURN_URLS}

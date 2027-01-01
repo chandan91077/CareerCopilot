@@ -23,6 +23,10 @@ const userSchema = new Schema(
       enum: ['free', 'basic', 'premium'],
       default: 'free',
     },
+    // A manual access override never changes the billing record.
+    planOverride: { type: String, enum: ['free', 'basic', 'premium'] },
+    suspended: { type: Boolean, default: false },
+    sessionVersion: { type: Number, default: 0 },
     isVerified: {
       type: Boolean,
       default: false,

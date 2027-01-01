@@ -3,6 +3,7 @@ import api from '../services/api';
 import { User, Phone, Briefcase, Plus, X, Sparkles, Loader2, Save } from 'lucide-react';
 
 export default function Settings() {
+  const [accountId, setAccountId] = useState('');
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [phone, setPhone] = useState('');
@@ -23,6 +24,7 @@ export default function Settings() {
       try {
         const response = await api.get('/profile');
         const p = response.data;
+        setAccountId(typeof p.user === 'string' ? p.user : p.user?._id || '');
         setFirstName(p.firstName || '');
         setLastName(p.lastName || '');
         setPhone(p.phone || '');
@@ -87,6 +89,9 @@ export default function Settings() {
       <div>
         <h1 className="text-3xl font-extrabold tracking-tight text-slate-800 dark:text-slate-100">Profile Settings</h1>
         <p className="text-slate-500 mt-1">Configure your personal information, highlight candidate skills, and adjust target job settings.</p>
+        {accountId && <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">
+          Account ID <code className="select-all break-all rounded bg-slate-100 dark:bg-slate-800 px-2 py-1">{accountId}</code>
+        </p>}
       </div>
 
       {error && (

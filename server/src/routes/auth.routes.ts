@@ -1,21 +1,22 @@
 import { Router, Request, Response } from 'express';
+import { randomBytes } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { User, Profile } from '../models';
 
+import { accessKey, refreshKey, accountAccess } from '../middleware/auth.middleware';
+
 const router = Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-jwt-key-change-in-prod';
-const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || JWT_SECRET + '_refresh';
 
 function generateTokens(user: any) {
   const token = jwt.sign(
-    { id: user._id, email: user.email, role: user.role, plan: user.plan },
-    JWT_SECRET,
+    { id: user._id, email: user.email, ...accountAccess(user), version: user.sessionVersion ?? 0, kind: 'access' },
+    accessKey,
     { expiresIn: '30d' }
   );
   const refreshToken = jwt.sign(
-    { id: user._id, email: user.email },
-    JWT_REFRESH_SECRET,
+    { id: user._id, version: user.sessionVersion ?? 0, kind: 'refresh' },
+    refreshKey,
     { expiresIn: '90d' }
   );
   return { token, refreshToken };
@@ -26,7 +27,7 @@ router.post('/register', async (req: Request, res: Response) => {
   const { email, password, firstName, lastName, targetRole } = req.body;
 
   try {
-    if (!email || !password || !firstName || !lastName || !targetRole) {
+    if (typeof email !== 'string' || !email || typeof password !== 'string' || !password || !firstName || !lastName || !targetRole) {
       return res.status(400).json({ message: 'All fields are required' });
     }
 
@@ -36,17 +37,9 @@ router.post('/register', async (req: Request, res: Response) => {
     }
 
     const passwordHash = await bcrypt.hash(password, 10);
-    const verificationToken = Math.random().toString(36).substring(2, 15);
+    const verificationToken = randomBytes(32).toString('hex');
 
-    // Create the User
-    const isSpecialAdmin = email.toLowerCase() === 'chandany67071@gmail.com';
-    const user = new User({
-      email,
-      passwordHash,
-      verificationToken,
-      role: (email.includes('@admin.com') || isSpecialAdmin) ? 'admin' : 'user', // auto-assign admin if email matches
-      isVerified: isSpecialAdmin ? true : false // auto-verify special admin
-    });
+    const user = new User({ email, passwordHash, verificationToken, role: 'user', isVerified: false });
     await user.save();
 
     // Create the Profile
@@ -72,8 +65,7 @@ router.post('/register', async (req: Request, res: Response) => {
       user: {
         id: user._id,
         email: user.email,
-        role: user.role,
-        plan: user.plan,
+        ...accountAccess(user),
         isVerified: user.isVerified,
       },
       profile: {
@@ -93,7 +85,7 @@ router.post('/login', async (req: Request, res: Response) => {
   const { email, password } = req.body;
 
   try {
-    if (!email || !password) {
+    if (typeof email !== 'string' || !email || typeof password !== 'string' || !password) {
       return res.status(400).json({ message: 'Email and password are required' });
     }
 
@@ -102,18 +94,12 @@ router.post('/login', async (req: Request, res: Response) => {
       return res.status(400).json({ message: 'Invalid credentials' });
     }
 
-    // Auto-promote special admin on login
-    if (email.toLowerCase() === 'chandany67071@gmail.com' && user.role !== 'admin') {
-      user.role = 'admin';
-      user.isVerified = true;
-      await user.save();
-    }
-
     const isMatch = await bcrypt.compare(password, user.passwordHash);
     if (!isMatch) {
       return res.status(400).json({ message: 'Invalid credentials' });
     }
 
+    if (user.suspended) return res.status(403).json({ message: 'Account suspended. Contact support.' });
     const profile = await Profile.findOne({ user: user._id });
     const { token, refreshToken } = generateTokens(user);
     user.refreshToken = refreshToken;
@@ -125,8 +111,7 @@ router.post('/login', async (req: Request, res: Response) => {
       user: {
         id: user._id,
         email: user.email,
-        role: user.role,
-        plan: user.plan,
+        ...accountAccess(user),
         isVerified: user.isVerified,
       },
       profile: profile ? {
@@ -154,7 +139,8 @@ router.post('/refresh', async (req: Request, res: Response) => {
 
     let decoded: any;
     try {
-      decoded = jwt.verify(refreshToken, JWT_REFRESH_SECRET);
+      decoded = jwt.verify(refreshToken, refreshKey, { algorithms: ['HS256'] });
+      if (decoded.kind !== 'refresh') throw new Error();
     } catch (err) {
       return res.status(401).json({ message: 'Invalid or expired refresh token' });
     }
@@ -164,6 +150,9 @@ router.post('/refresh', async (req: Request, res: Response) => {
       return res.status(401).json({ message: 'User not found' });
     }
 
+    if (user.suspended || decoded.version !== user.sessionVersion) {
+      return res.status(401).json({ message: 'Access changed. Please sign in again.' });
+    }
     const tokens = generateTokens(user);
     user.refreshToken = tokens.refreshToken;
     await user.save();
@@ -174,8 +163,7 @@ router.post('/refresh', async (req: Request, res: Response) => {
       user: {
         id: user._id,
         email: user.email,
-        role: user.role,
-        plan: user.plan,
+        ...accountAccess(user),
         isVerified: user.isVerified,
       }
     });
@@ -190,7 +178,7 @@ router.post('/verify-email', async (req: Request, res: Response) => {
   const { token } = req.body;
 
   try {
-    if (!token) {
+    if (typeof token !== 'string' || !token) {
       return res.status(400).json({ message: 'Verification token is required' });
     }
 
@@ -215,7 +203,7 @@ router.post('/forgot-password', async (req: Request, res: Response) => {
   const { email } = req.body;
 
   try {
-    if (!email) {
+    if (typeof email !== 'string' || !email) {
       return res.status(400).json({ message: 'Email is required' });
     }
 
@@ -224,7 +212,7 @@ router.post('/forgot-password', async (req: Request, res: Response) => {
       return res.status(400).json({ message: 'No user registered with this email' });
     }
 
-    const token = Math.random().toString(36).substring(2, 15);
+    const token = randomBytes(32).toString('hex');
     user.resetPasswordToken = token;
     user.resetPasswordExpires = new Date(Date.now() + 3600000); // 1 hour
     await user.save();
@@ -243,7 +231,7 @@ router.post('/reset-password', async (req: Request, res: Response) => {
   const { token, newPassword } = req.body;
 
   try {
-    if (!token || !newPassword) {
+    if (typeof token !== 'string' || !token || typeof newPassword !== 'string' || !newPassword) {
       return res.status(400).json({ message: 'Token and new password are required' });
     }
 
@@ -257,6 +245,8 @@ router.post('/reset-password', async (req: Request, res: Response) => {
     }
 
     user.passwordHash = await bcrypt.hash(newPassword, 10);
+    user.sessionVersion += 1;
+    user.refreshToken = undefined;
     user.resetPasswordToken = undefined;
     user.resetPasswordExpires = undefined;
     await user.save();
