@@ -12,7 +12,7 @@ import Subscription from './pages/Subscription';
 import Settings from './pages/Settings';
 import ScreenShareViewer from './pages/ScreenShareViewer';
 
-import AdminLayout from './pages/admin/AdminLayout';
+import AdminLayout, { AdminActivity } from './pages/admin/AdminLayout';
 import AdminDashboard from './pages/admin/AdminDashboard';
 import AdminUserMgmt from './pages/admin/AdminUserMgmt';
 import AdminPrompts from './pages/admin/AdminPrompts';
@@ -112,37 +112,17 @@ export default function App() {
             </PrivateRoute>
           }
         />
-        {/* Integrated Admin Panel Routes */}
-        <Route
-          path="/admin"
-          element={
-            <PrivateRoute>
-              <AdminLayout>
-                <AdminDashboard />
-              </AdminLayout>
-            </PrivateRoute>
-          }
-        />
-        <Route
-          path="/admin/users"
-          element={
-            <PrivateRoute>
-              <AdminLayout>
-                <AdminUserMgmt />
-              </AdminLayout>
-            </PrivateRoute>
-          }
-        />
-        <Route
-          path="/admin/prompts"
-          element={
-            <PrivateRoute>
-              <AdminLayout>
-                <AdminPrompts />
-              </AdminLayout>
-            </PrivateRoute>
-          }
-        />
+        <Route path="/settings" element={
+          <PrivateRoute>
+            <DashboardLayout><Settings/></DashboardLayout>
+          </PrivateRoute>
+        }/>
+        <Route path="/admin" element={<AdminLayout/>}>
+          <Route index element={<AdminDashboard/>}/>
+          <Route path="users" element={<AdminUserMgmt/>}/>
+          <Route path="prompts" element={<AdminPrompts/>}/>
+          <Route path="activity" element={<AdminActivity/>}/>
+        </Route>
         {/* Catch-all Redirect */}
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>

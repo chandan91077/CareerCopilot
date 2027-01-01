@@ -6,6 +6,7 @@ const router = Router();
 
 // POST /payment/subscribe - Simulate stripe session checkout creation
 router.post('/subscribe', authMiddleware, async (req: AuthRequest, res: Response) => {
+  if (req.user?.planOverride) return res.status(409).json({ message: 'Your plan is managed by the workspace owner.' });
   const { planType, provider } = req.body;
 
   try {
@@ -58,6 +59,7 @@ router.post('/subscribe', authMiddleware, async (req: AuthRequest, res: Response
 // GET /payment/status - Get current active subscription status
 router.get('/status', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
+    if (req.user?.planOverride) return res.json({ plan: req.user.planOverride, managed: true, activeEndsAt: null });
     const sub = await Subscription.findOne({ user: req.user?.id, status: 'active' }).sort({ createdAt: -1 });
     if (!sub) {
       return res.json({ plan: 'free', activeEndsAt: null });
@@ -94,6 +96,7 @@ router.post('/cancel', authMiddleware, async (req: AuthRequest, res: Response) =
 
 // POST /payment/cashfree/create-order - Initialize Cashfree session
 router.post('/cashfree/create-order', authMiddleware, async (req: AuthRequest, res: Response) => {
+  if (req.user?.planOverride) return res.status(409).json({ message: 'Your plan is managed by the workspace owner.' });
   const { planType } = req.body;
 
   try {

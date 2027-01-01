@@ -222,17 +222,31 @@ npm run dev
 
 _Port mapping: Client dashboard mounts on port `5173`._
 
-### 3. System Admin Dashboard Setup
+### 3. Admin dashboard and user management
 
-Install dependencies and run the admin control dashboard:
+1. Deploy the web client and rebuild the server from source (`npm run build` in `server` before `npm start`). Sign in on the website with your own existing account. In **Settings**, copy the **Account ID**. If the profile is missing, use that account's `users._id` in MongoDB.
+2. In the backend environment (Render or `server/.env`), set `ADMIN_OWNER_ID` to that single 24-character ID. For Compose, use the root `.env`. Keep a stable private `JWT_SECRET` on the server. You can also configure a separate private `JWT_REFRESH_SECRET`. Do not put these settings in the client.
+3. Restart the backend, sign out and sign in again. Open **Admin Dashboard** or `/admin/users`. Check for the Owner badge. `node server/create_admin.js` optionally checks the configured account without writing to the database.
+4. Review existing admin roles after updating. Previously assigned roles remain in MongoDB. Rotate any password used by the old setup script and revoke unneeded admin access. Sign-in no longer grants privileges based on an email address.
+
+| Role | Permissions |
+| --- | --- |
+| User | Own workspace only. No admin access. |
+| Admin | View overview, user list, activity and AI prompts. Search and filter users. Suspend or reactivate ordinary accounts. |
+| Owner | All admin permissions, plus grant and remove admin access, set Free, Basic or Premium overrides on ordinary accounts, restore the subscription plan, and edit AI prompts. |
+
+Open **Users → Manage** to review and confirm each change. Your own account and the owner are protected. Remove admin access before suspending an admin or changing their plan. Role changes and suspension invalidate previous sessions. The assistant requires sign-in and a working database for its account checks.
+
+Suspension preserves account history. A manual plan changes the account tier and blocks new checkouts until **Use subscription** is restored. These actions do not charge, refund, cancel existing billing, or create usage quotas. **Activity** shows the last 100 logged admin changes.
+
+The main website includes the admin console. To run the separate admin app locally, install its dependencies and launch it on port 5174 from the repository root.
 
 ```bash
-cd ../admin
-npm install
-npm run dev
+npm --prefix admin ci
+npm --prefix admin run dev
 ```
 
-_Port mapping: Admin panel starts on port `5174`._
+Both dev servers proxy to the local backend on port 5000. For a hosted API, set `VITE_API_URL` to the public backend origin before starting Vite or building the app. The standalone admin app can use `VITE_MAIN_APP_URL` to link back to the main website.
 
 ### 4. Desktop Client Launch (Electron)
 
@@ -278,19 +292,22 @@ cd admin
 npm run build
 ```
 
-### 3. Generate Windows Desktop installer (.exe)
+### 3. Generate the Windows desktop installer
 
-To package client assets inside a single native Windows installer:
+Close CareerCopilot. In Windows PowerShell, run these commands one at a time from the repository root. If your terminal is already in `desktop`, use `cd ..` first. Set the public API origin to your deployed server and keep provider keys on the backend.
 
-1. Make sure client assets are compiled (`npm run build` in `/client`).
-2. Navigate to the desktop package and run the packaging command:
-
-```bash
-cd desktop
-npm run dist
+```powershell
+$env:VITE_API_URL = "https://careercopilot-hu7q.onrender.com"
+npm --prefix client ci
+npm --prefix client run build
+npm --prefix desktop ci
+npm --prefix desktop run dist
+Get-Item .\desktop\release\CareerCopilotSetup.exe
 ```
 
- This generates the installer in `desktop/release/CareerCopilotSetup.exe`.
+Stop if any command fails. The Windows NSIS installer bundles `client/dist`. Rebuild the client whenever you change the interface or API origin. The installed app serves its own UI without a separate Vite process. It still needs the deployed backend for sign-in and AI features.
+
+The existing `postdist` step also replaces the **local** copy at `server/public/downloads/CareerCopilotSetup.exe`. Building the installer does not deploy the server or website.
 
 ---
 

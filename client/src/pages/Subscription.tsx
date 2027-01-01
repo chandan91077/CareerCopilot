@@ -7,6 +7,7 @@ export default function Subscription() {
   const [searchParams] = useSearchParams();
   const [loading, setLoading] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState('');
+  const [managed, setManaged] = useState(false);
   const [currentPlan, setCurrentPlan] = useState('free');
 
   const loadCashfreeScript = (): Promise<void> => {
@@ -53,6 +54,7 @@ export default function Subscription() {
       // Load active subscription status
       try {
         const response = await api.get('/payment/status');
+        setManaged(response.data.managed === true);
         setCurrentPlan(response.data.plan || 'free');
       } catch (err) {
         console.error(err);
@@ -147,6 +149,7 @@ export default function Subscription() {
         <p className="text-slate-500 mt-2">Unlock unlimited mock interviews, advanced coding analysis, and real-time voice feedback.</p>
       </div>
 
+      {managed && <p className="text-center">Your access plan is managed by the workspace owner. Existing billing is unchanged.</p>}
       {successMsg && (
         <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-sm font-semibold text-center">
           {successMsg}
@@ -199,14 +202,14 @@ export default function Subscription() {
                 ) : (
                   <button
                     onClick={() => handleSubscribe(plan.planType)}
-                    disabled={loading !== null}
+                    disabled={managed || loading !== null}
                     className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-sm transition-all shadow-md hover:shadow-indigo-500/10 cursor-pointer flex items-center justify-center"
                   >
                     {loading === plan.planType ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
                     ) : (
                       <>
-                        <CreditCard className="w-4 h-4 mr-2" /> Upgrade to {plan.name}
+                        <CreditCard className="w-4 h-4 mr-2" /> {managed ? 'Managed plan' : 'Upgrade to ' + plan.name}
                       </>
                     )}
                   </button>

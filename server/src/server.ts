@@ -159,8 +159,7 @@ io.on('connection', (socket) => {
 });
 
 // ── Start HTTP server immediately (don't wait for DB) ──────────────
-// /api/assistant/transcribe and /api/assistant/ask work without MongoDB.
-// DB-dependent routes (auth, resume, interview) return 503 gracefully if DB is down.
+// Protected requests, including the assistant, check current account access in MongoDB.
 const PORT = process.env.PORT || 5000;
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/ai-interview-platform';
 
@@ -178,8 +177,7 @@ mongoose
   })
   .catch((err) => {
     console.warn('[DB] ⚠️  MongoDB unavailable:', err.message);
-    console.warn('[DB]    Server still running — transcription & AI answers work without DB.');
-    console.warn('[DB]    Start MongoDB to enable auth/resume/interview features.\n');
+    console.warn('[DB]    Sign-in and protected features require MongoDB. Check MONGO_URI and restart.');
   });
 
 // ── Graceful shutdown ────────────────────────────────────────────────

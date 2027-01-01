@@ -1,156 +1,133 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Users, Trash2, Shield, User, Loader2, Search, Check, X 
-} from 'lucide-react';
-import api from '../../services/api';
+import { useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Search, ShieldCheck, X } from 'lucide-react';
+import { api, date, failure, initials, PageTitle, State, useAdmin, useResource } from './AdminLayout';
 
-export default function AdminUserMgmt() {
-  const [users, setUsers] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [actionLoading, setActionLoading] = useState<string | null>(null);
+type Account = {
+  id: string; email: string; plan: 'free' | 'basic' | 'premium'; role: 'user' | 'admin';
+  verified: boolean; manual: boolean; owner: boolean; suspended: boolean; createdAt: string; updatedAt: string;
+};
+type Directory = { users: Account[]; total: number; limit: number; page: number };
+type Change = { operation: 'status' | 'plan' | 'role'; value: string | boolean; label: string; note: string };
 
-  const fetchUsers = async () => {
-    setLoading(true);
-    try {
-      const response = await api.get('/admin/users');
-      setUsers(response.data || []);
-    } catch (err) {
-      console.error('Failed to fetch users:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
+function Manage({ user, close, saved }: { user: Account; close: () => void; saved: (message: string) => void }) {
+  const { session } = useAdmin();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const initial = user.manual ? user.plan : 'billing';
+  const [plan, setPlan] = useState(initial);
+  const [change, setChange] = useState<Change>();
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const admin = user.role === 'admin';
   useEffect(() => {
-    fetchUsers();
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
   }, []);
 
-  const handleChangeRole = async (userId: string, currentRole: string) => {
-    const targetRole = currentRole === 'admin' ? 'user' : 'admin';
-    setActionLoading(userId);
+  async function commit() {
+    if (!change || busy) return;
+    setBusy(true); setError('');
     try {
-      await api.put(`/admin/users/${userId}/role`, { role: targetRole });
-      setUsers(prev => prev.map(u => u._id === userId ? { ...u, role: targetRole } : u));
-    } catch (err) {
-      alert('Failed to modify user role.');
-    } finally {
-      setActionLoading(null);
-    }
-  };
+      const key = change.operation === 'status' ? 'suspended' : change.operation;
+      const { data } = await api.put('/admin/users/' + user.id + '/' + change.operation, {
+        [key]: change.value, updatedAt: user.updatedAt,
+      });
+      saved(data.message + ' · ' + user.email + (data.logged ? '' : ' · Activity log unavailable'));
+    } catch (e) { setError(failure(e)); setBusy(false); }
+  }
+  return <dialog className="ad-dialog" ref={dialog} aria-label="Manage user"
+    onCancel={e => { e.preventDefault(); if (!busy) close(); }}>
+    <div className="ad-between"><h2>{change ? 'Confirm change' : 'Manage user'}</h2>
+      <button aria-label="Close" disabled={busy} onClick={close}><X/></button></div>
+    <div className="ad-identity"><div className="ad-avatar">{initials(user.email)}</div>
+      <div><b>{user.email}</b><small>{admin ? 'Admin' : 'User'} · {user.plan} · {user.suspended ? 'Suspended' : 'Active'}</small></div></div>
+    {change ? <>
+      <h2>{change.label}?</h2><p>{change.note}</p>
+      {error && <p role="alert">{error}</p>}
+      <div className="ad-actions"><button disabled={busy} onClick={() => { setError(''); setChange(undefined); }}>Back</button>
+        <button className="ad-primary" disabled={busy} onClick={commit}>{busy ? 'Saving…' : 'Confirm'}</button></div>
+    </> : <>
+      {!admin && session.owner && <div className="ad-setting">
+        <label>Plan access<select aria-label="Plan access" value={plan} onChange={e => setPlan(e.target.value)}>
+          <option value="billing">Use subscription</option><option value="free">Free</option>
+          <option value="basic">Basic</option><option value="premium">Premium</option>
+        </select></label>
+        <button disabled={plan === initial} onClick={() => setChange({ operation: 'plan', value: plan,
+          label: plan === 'billing' ? 'Restore subscription access' : 'Set plan to ' + plan,
+          note: 'This changes access only. It does not charge, refund or cancel a subscription. A manual plan stays in effect until you restore subscription access.' })}>Change plan</button>
+      </div>}
+      {session.owner && <div className="ad-setting"><div><b>Admin access</b>
+        <p>{user.suspended ? 'Reactivate this account first.' : 'Changing the role signs the user out.'}</p></div>
+        <button disabled={user.suspended} onClick={() => setChange({ operation: 'role', value: admin ? 'user' : 'admin',
+          label: admin ? 'Remove admin access' : 'Grant admin access',
+          note: admin ? 'This person will lose access to the admin console.' : 'This person can view accounts, activity and prompts, and suspend or reactivate regular users.' })}>
+          {admin ? 'Remove admin' : 'Make admin'}</button></div>}
+      {!admin && <div className="ad-setting"><div><b>Account status</b><p>Account data will be kept.</p></div>
+        <button className={user.suspended ? '' : 'ad-danger'} onClick={() => setChange({
+          operation: 'status', value: !user.suspended, label: user.suspended ? 'Reactivate user' : 'Suspend user',
+          note: user.suspended ? 'They can sign in again with their existing credentials.' : 'This blocks sign-in and new requests and ends hosted screen shares. Billing continues separately.' })}>
+          {user.suspended ? 'Reactivate' : 'Suspend'}</button></div>}
+      {admin && <p>Remove the admin role before changing the plan or account status.</p>}
+    </>}
+  </dialog>;
+}
 
-  const handleDeleteUser = async (userId: string) => {
-    if (!window.confirm('Are you sure you want to permanently delete this user and their profile details?')) {
-      return;
-    }
-    setActionLoading(userId);
-    try {
-      await api.delete(`/admin/users/${userId}`);
-      setUsers(prev => prev.filter(u => u._id !== userId));
-    } catch (err) {
-      alert('Failed to delete user.');
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const filteredUsers = users.filter(u => u.email.toLowerCase().includes(search.toLowerCase()));
-
-  return (
-    <div className="space-y-8">
-      <div>
-        <h1 className="text-3xl font-extrabold tracking-tight text-slate-850 dark:text-slate-100">User Account Management</h1>
-        <p className="text-slate-500 mt-1">Review verified users, adjust account permission roles, and delete inactive profiles.</p>
+export default function AdminUserMgmt() {
+  const { session } = useAdmin();
+  const [query, setQuery] = useState('');
+  const [filters, setFilters] = useState({ q: '', plan: '', role: '', status: '', page: '1' });
+  const [selected, select] = useState<Account>();
+  const [message, setMessage] = useState('');
+  const { data, error, reload } = useResource<Directory>('users?' + new URLSearchParams(filters));
+  useEffect(() => {
+    const timer = setTimeout(() => setFilters(old => old.q === query.trim() ? old : { ...old, q: query.trim(), page: '1' }), 250);
+    return () => clearTimeout(timer);
+  }, [query]);
+  const pages = Math.max(1, Math.ceil((data?.total || 0) / (data?.limit || 20)));
+  function page(n: number) { setFilters(old => ({ ...old, page: String(n) })); }
+  useEffect(() => { if (data && data.page > pages) page(pages); }, [data, pages]);
+  function filter(field: 'plan' | 'status' | 'role', options: string[]) {
+    return <select aria-label={'Filter by ' + field} value={filters[field]}
+      onChange={e => setFilters({ ...filters, [field]: e.target.value, page: '1' })}>
+      <option value="">All {field === 'status' ? 'statuses' : field + 's'}</option>
+      {options.map(option => <option key={option} value={option.toLowerCase()}>{option}</option>)}
+    </select>;
+  }
+  return <>
+    <PageTitle title="Users" subtitle={session.owner ? 'Manage account access, plans and admin roles.' : 'Suspend or reactivate users. Only the owner can assign plans or roles.'} reload={reload}/>
+    {message && <div className="ad-notice" role="status">{message}<button aria-label="Dismiss" onClick={() => setMessage('')}><X/></button></div>}
+    <section className="ad-card ad-directory">
+      <div className="ad-filters">
+        <label><Search/><input type="search" aria-label="Search by email" placeholder="Search by email" maxLength={100}
+          value={query} onChange={e => setQuery(e.target.value)}/></label>
+        {filter('plan', ['Free','Basic','Premium'])}{filter('role', ['User','Admin'])}{filter('status', ['Active','Suspended'])}
       </div>
-
-      <div className="flex gap-4">
-        {/* Search */}
-        <div className="flex-1 max-w-md relative">
-          <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400">
-            <Search className="w-4 h-4" />
-          </span>
-          <input
-            type="text"
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            placeholder="Search accounts by email..."
-            className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-dark-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:border-rose-500 outline-none text-sm transition-all text-slate-800 dark:text-slate-100 placeholder-slate-400"
-          />
-        </div>
-      </div>
-
-      {loading ? (
-        <div className="flex justify-center items-center py-20">
-          <Loader2 className="w-10 h-10 animate-spin text-rose-500" />
-        </div>
-      ) : filteredUsers.length === 0 ? (
-        <div className="glass-panel rounded-3xl p-12 text-center text-slate-400">
-          <Users className="w-12 h-12 mx-auto mb-4 text-slate-300" />
-          <p className="text-sm font-semibold">No accounts match search terms.</p>
-        </div>
-      ) : (
-        <div className="glass-panel rounded-3xl shadow-sm overflow-hidden border border-slate-200/80">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-250 dark:border-slate-800 bg-slate-100 dark:bg-dark-900/60 text-slate-450 font-bold uppercase tracking-wider">
-                  <th className="p-4">Email Address</th>
-                  <th className="p-4">Subscription Plan</th>
-                  <th className="p-4">Email Verification</th>
-                  <th className="p-4">Authorization Role</th>
-                  <th className="p-4">Registered On</th>
-                  <th className="p-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/40 text-slate-650 dark:text-slate-350">
-                {filteredUsers.map((item) => (
-                  <tr key={item._id} className="hover:bg-slate-55/10">
-                    <td className="p-4 font-bold">{item.email}</td>
-                    <td className="p-4">
-                      <span className={`px-2 py-0.5 rounded text-[10px] uppercase font-extrabold ${
-                        item.plan === 'premium' 
-                          ? 'bg-purple-500/10 text-purple-500 border border-purple-500/20' 
-                          : item.plan === 'basic' 
-                          ? 'bg-indigo-500/10 text-indigo-500 border border-indigo-500/20' 
-                          : 'bg-slate-100 text-slate-400 dark:bg-dark-800'
-                      }`}>
-                        {item.plan}
-                      </span>
-                    </td>
-                    <td className="p-4">
-                      {item.isVerified ? (
-                        <span className="flex items-center text-emerald-500 font-bold"><Check className="w-4 h-4 mr-1" /> Verified</span>
-                      ) : (
-                        <span className="flex items-center text-slate-400"><X className="w-4 h-4 mr-1" /> Unverified</span>
-                      )}
-                    </td>
-                    <td className="p-4 font-semibold capitalize">{item.role}</td>
-                    <td className="p-4 text-slate-400">{new Date(item.createdAt).toLocaleDateString()}</td>
-                    <td className="p-4 text-right flex items-center justify-end gap-2">
-                      <button
-                        onClick={() => handleChangeRole(item._id, item.role)}
-                        disabled={actionLoading !== null}
-                        title="Change authorization permissions role"
-                        className="p-2 hover:bg-slate-100 dark:hover:bg-dark-800 rounded-lg text-slate-500 hover:text-slate-700 transition-colors cursor-pointer"
-                      >
-                        {item.role === 'admin' ? <User className="w-4 h-4 text-indigo-500" /> : <Shield className="w-4 h-4 text-rose-500" />}
-                      </button>
-                      <button
-                        onClick={() => handleDeleteUser(item._id)}
-                        disabled={actionLoading !== null}
-                        title="Delete User permanently"
-                        className="p-2 hover:bg-rose-50 dark:hover:bg-rose-950/20 rounded-lg text-rose-600 dark:text-rose-455 transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-    </div>
-  );
+      {!data ? <State error={error} reload={reload}/> : !data.users.length ?
+        <div className="ad-empty">No matching accounts.<button onClick={() => { setQuery(''); setFilters({ q:'', role:'', plan:'', status:'', page:'1' }); }}>Clear filters</button></div> :
+        <><div className="ad-table"><table>
+          <thead><tr>{['Account', 'Role', 'Plan', 'Status', 'Joined', 'Actions'].map(name => <th key={name}>{name}</th>)}</tr></thead>
+          <tbody>{data.users.map(user => {
+            const self = session.id === user.id;
+            const protectedUser = self || user.owner || (!session.owner && user.role === 'admin');
+            return <tr key={user.id}>
+              <td><div className="ad-identity"><div className="ad-avatar">{initials(user.email)}</div>
+                <div><b title={user.email}>{user.email}</b><small>{user.verified ? 'Verified' : 'Unverified'}{self ? ' · You' : ''}</small></div></div></td>
+              <td data-label="Role">{user.owner ? 'Owner' : user.role === 'admin' ? 'Admin' : 'User'}</td>
+              <td data-label="Plan"><span className={'ad-badge ' + (user.plan === 'premium' ? 'violet' : user.plan === 'basic' ? 'blue' : '')}>{user.plan}</span>{user.manual && <small>Manual</small>}</td>
+              <td data-label="Status"><span className={'ad-status ' + (user.suspended ? 'off' : '')}>{user.suspended ? 'Suspended' : 'Active'}</span></td>
+              <td data-label="Joined">{date(user.createdAt)}</td>
+              <td>{protectedUser ? <span className="ad-protected"><ShieldCheck/>Protected</span> :
+                <button aria-label={'Manage ' + user.email} onClick={() => { select(user); setMessage(''); }}>Manage</button>}</td>
+            </tr>;
+          })}</tbody>
+        </table></div>
+        <div className="ad-pager"><span>{data.total} account{data.total === 1 ? '' : 's'}</span>
+          <button aria-label="Previous page" disabled={data.page <= 1} onClick={() => page(data.page - 1)}><ChevronLeft/></button>
+          {data.page} / {pages}
+          <button aria-label="Next page" disabled={data.page >= pages} onClick={() => page(data.page + 1)}><ChevronRight/></button></div></>}
+    </section>
+    {selected && <Manage user={selected} close={() => select(undefined)} saved={message => {
+      select(undefined); setMessage(message); reload();
+    }}/>}
+  </>;
 }

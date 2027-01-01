@@ -1,7 +1,20 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
+import { randomBytes } from 'node:crypto';
+import { User } from '../models/User';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-jwt-key-change-in-prod';
+// Never trust an email or a client-provided role for ownership.
+export const accessKey = process.env.JWT_SECRET || randomBytes(32).toString('hex');
+export const refreshKey = process.env.JWT_REFRESH_SECRET || accessKey;
+export const isOwner = (id: unknown) => !!process.env.ADMIN_OWNER_ID?.trim() &&
+  String(id) === process.env.ADMIN_OWNER_ID.trim().toLowerCase();
+
+export function accountAccess(user: Pick<InstanceType<typeof User>, '_id' | 'role' | 'plan' | 'planOverride'>) {
+  return {
+    role: isOwner(user._id) ? 'admin' as const : user.role,
+    plan: user.planOverride ?? user.plan,
+  };
+}
 
 export interface AuthRequest extends Request {
   user?: {
@@ -9,58 +22,39 @@ export interface AuthRequest extends Request {
     email: string;
     role: 'user' | 'admin';
     plan: 'free' | 'basic' | 'premium';
+    planOverride?: 'free' | 'basic' | 'premium' | null;
   };
 }
 
-export function authMiddleware(req: AuthRequest, res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ message: 'Authorization token required' });
-  }
-
-  const token = authHeader.split(' ')[1];
+export async function authMiddleware(req: AuthRequest, res: Response, next: NextFunction) {
+  const token = req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
+  if (!token) return res.status(401).json({ message: 'Sign in to continue.' });
+  let decoded: jwt.JwtPayload;
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as any;
-    req.user = {
-      id: decoded.id,
-      email: decoded.email,
-      role: decoded.role || 'user',
-      plan: decoded.plan || 'free',
-    };
-    next();
-  } catch (error) {
-    return res.status(401).json({ message: 'Invalid or expired token' });
+    const payload = jwt.verify(token, accessKey, { algorithms: ['HS256'] });
+    if (typeof payload === 'string' || payload.kind === 'refresh' ||
+        typeof payload.id !== 'string' || !/^[a-f\d]{24}$/i.test(payload.id)) throw new Error();
+    decoded = payload;
+  } catch {
+    return res.status(401).json({ message: 'Invalid or expired session. Sign in again.' });
   }
-}
-
-export function adminMiddleware(req: AuthRequest, res: Response, next: NextFunction) {
-  if (!req.user || req.user.role !== 'admin') {
-    return res.status(403).json({ message: 'Access forbidden: Admin credentials required' });
+  try {
+    const account = await User.findById(decoded.id)
+      .select('email role plan planOverride suspended sessionVersion').lean();
+    if (!account) return res.status(401).json({ message: 'Account unavailable.' });
+    if (account.suspended) return res.status(403).json({ message: 'Account suspended. Contact support.' });
+    if ((decoded.version ?? 0) !== (account.sessionVersion ?? 0)) {
+      return res.status(401).json({ message: 'Your access changed. Sign in again.' });
+    }
+    req.user = { id: String(account._id), email: account.email, ...accountAccess(account), planOverride: account.planOverride };
+  } catch {
+    return res.status(503).json({ message: 'Cannot verify account access. Please try again.' });
   }
   next();
 }
 
-/**
- * optionalAuthMiddleware — attaches req.user if a valid Bearer token is
- * present, but NEVER blocks the request.  Use this on endpoints (e.g.
- * /transcribe) that should work both for logged-in users AND for the
- * Electron desktop overlay running without an active session.
- */
-export function optionalAuthMiddleware(req: AuthRequest, res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.split(' ')[1];
-    try {
-      const decoded = jwt.verify(token, JWT_SECRET) as any;
-      req.user = {
-        id: decoded.id,
-        email: decoded.email,
-        role: decoded.role || 'user',
-        plan: decoded.plan || 'free',
-      };
-    } catch {
-      // Token is present but invalid — treat as unauthenticated (don't block)
-    }
-  }
+export function adminMiddleware(req: AuthRequest, res: Response, next: NextFunction) {
+  if (req.user?.role !== 'admin') return res.status(403).json({ message: 'Administrator access required.' });
+  res.set('Cache-Control', 'no-store');
   next();
 }

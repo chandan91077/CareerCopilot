@@ -49,6 +49,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
 
   const handleLogout = () => {
     localStorage.removeItem('token');
+    localStorage.removeItem('refreshToken');
     localStorage.removeItem('user');
     navigate('/login');
   };
@@ -59,6 +60,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     { name: 'Share Screen', path: '/screen-share', icon: Monitor },
     { name: 'Watch Stream', path: '/screen-share/view', icon: Tv },
     { name: 'Subscription', path: '/subscription', icon: CreditCard },
+    { name: 'Settings', path: '/settings', icon: Settings },
   ];
 
   // If user is admin, add Admin link
@@ -74,9 +76,6 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
           <span className="text-2xl font-bold bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 bg-clip-text text-transparent">
             CareerCopilot
           </span>
-          <span className="text-xs px-2 py-0.5 rounded bg-brand-50 text-indigo-600 dark:bg-dark-800 dark:text-indigo-400 font-semibold border border-indigo-200/30">
-            PRO
-          </span>
         </div>
 
         <nav className="flex-1 py-6 px-4 space-y-1 overflow-y-auto">
@@ -84,27 +83,6 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
             const Icon = item.icon;
             const isActive = location.pathname === item.path;
             
-            // For admin dashboard, use a standard anchor tag to break out of the React Router
-            // and pass the token in case the admin app is on a different subdomain
-            if (item.path === '/admin') {
-              return (
-                <Link
-                  key={item.name}
-                  to="/admin"
-                  className={`flex items-center px-4 py-3 rounded-xl transition-all duration-150 group font-medium text-sm ${
-                    isActive
-                      ? 'bg-gradient-to-r from-indigo-500/10 to-purple-500/10 text-indigo-600 dark:text-indigo-400 border-l-4 border-indigo-500'
-                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-dark-800/40 hover:text-slate-900 dark:hover:text-slate-200'
-                  }`}
-                >
-                  <Icon className={`w-5 h-5 mr-3 transition-colors ${
-                    isActive ? 'text-indigo-500' : 'text-slate-400 group-hover:text-slate-600 dark:group-hover:text-slate-300'
-                  }`} />
-                  {item.name}
-                </Link>
-              );
-            }
-
             return (
               <Link
                 key={item.name}
@@ -132,7 +110,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
             </div>
             <div className="flex-1 min-w-0">
               <p className="text-sm font-semibold truncate capitalize text-slate-800 dark:text-slate-200">{profileName}</p>
-              <p className="text-xs text-slate-400 truncate capitalize">{user?.plan} Account</p>
+              <p className="text-xs text-slate-400 truncate">{user?.email}</p>
             </div>
             <button
               onClick={() => setIsDarkMode(!isDarkMode)}
@@ -192,31 +170,6 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
                   const Icon = item.icon;
                   const isActive = location.pathname === item.path;
                   
-                  if (item.path === '/admin') {
-                    const token = localStorage.getItem('token');
-                    const userStr = localStorage.getItem('user');
-                    const adminUrl = import.meta.env.VITE_ADMIN_APP_URL || '/admin';
-                    const href = token && userStr 
-                      ? `${adminUrl}?token=${token}&user=${encodeURIComponent(userStr)}` 
-                      : adminUrl;
-                      
-                    return (
-                      <a
-                        key={item.name}
-                        href={href}
-                        onClick={() => setIsMobileMenuOpen(false)}
-                        className={`flex items-center px-4 py-3 rounded-xl font-medium text-sm ${
-                          isActive
-                            ? 'bg-indigo-50 dark:bg-dark-800 text-indigo-600 dark:text-indigo-400'
-                            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-dark-800'
-                        }`}
-                      >
-                        <Icon className="w-5 h-5 mr-3" />
-                        {item.name}
-                      </a>
-                    );
-                  }
-
                   return (
                     <Link
                       key={item.name}

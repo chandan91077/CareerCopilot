@@ -1,357 +1,142 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate, useLocation, Link } from 'react-router-dom';
-import { 
-  ShieldCheck, 
-  Users, 
-  Settings, 
-  Sliders, 
-  ArrowLeft, 
-  Sun, 
-  Moon, 
-  Menu, 
-  X,
-  Lock,
-  Mail,
-  Eye,
-  EyeOff,
-  Loader2,
-  LogOut
-} from 'lucide-react';
+import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { NavLink, Outlet, useOutletContext } from 'react-router-dom';
+import { ArrowLeft, AudioLines, History, LayoutDashboard, LogOut, Moon, RefreshCw, ShieldCheck, SlidersHorizontal, Sun, Users } from 'lucide-react';
 import api from '../../services/api';
+import './admin.css';
 
-interface AdminLayoutProps {
-  children: React.ReactNode;
+export interface Session { id: string; email: string; owner: boolean }
+export interface Activity { _id: string; adminEmail: string; action: string; details?: string; createdAt: string }
+export const useAdmin = () => useOutletContext<{ session: Session; base: string }>();
+export const failure = (e: any) => e.response?.data?.message || 'The server could not be reached. Try again.';
+export const date = (value: string) => new Date(value).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+export const initials = (email: string) => email.split('@')[0].slice(0, 2).toUpperCase();
+export { api };
+
+export function useResource<T>(path: string) {
+  const [version, setVersion] = useState(0);
+  const [result, setResult] = useState<{ path: string; data?: T; error?: string }>();
+  const reload = useCallback(() => { setResult(undefined); setVersion(v => v + 1); }, []);
+  useEffect(() => {
+    const abort = new AbortController();
+    api.get<T>('/admin/' + path, { signal: abort.signal, timeout: 30000 }).then(({ data }) => {
+      if (!abort.signal.aborted) setResult({ path, data });
+    }).catch(e => {
+      if (!abort.signal.aborted) setResult({ path, error: failure(e) });
+    });
+    return () => abort.abort();
+  }, [path, version]);
+  return { ...(result?.path === path ? result : {}), reload };
 }
 
-export default function AdminLayout({ children }: AdminLayoutProps) {
-  const navigate = useNavigate();
-  const location = useLocation();
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [isDarkMode, setIsDarkMode] = useState(() => {
-    return localStorage.getItem('theme') === 'dark' || 
-      (!localStorage.getItem('theme') && window.matchMedia('(prefers-color-scheme: dark)').matches);
-  });
+export function State({ error, reload }: { error?: string; reload: () => void }) {
+  return <div className="ad-empty" role={error ? 'alert' : 'status'}>
+    {error || 'Loading…'}{error && <button onClick={reload}><RefreshCw/>Try again</button>}
+  </div>;
+}
 
-  const [user, setUser] = useState(() => {
-    const rawUser = localStorage.getItem('user');
-    return rawUser ? JSON.parse(rawUser) : null;
-  });
+export function PageTitle({ title, subtitle, reload }: { title: string; subtitle: string; reload: () => void }) {
+  return <header className="ad-heading"><div><h1>{title}</h1><p>{subtitle}</p></div>
+    <button onClick={reload} aria-label="Refresh page"><RefreshCw/><span>Refresh</span></button></header>;
+}
 
-  const mainAppUrl = import.meta.env.VITE_MAIN_APP_URL || 
-    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-      ? 'http://localhost:5173'
-      : window.location.origin.replace('-admin', ''));
+const sections = [
+  { route: '', name: 'Overview', icon: LayoutDashboard },
+  { route: '/users', name: 'Users', icon: Users },
+  { route: '/prompts', name: 'AI prompts', icon: SlidersHorizontal },
+  { route: '/activity', name: 'Activity', icon: History },
+];
 
-  const [unauthorized, setUnauthorized] = useState(() => {
-    const rawUser = localStorage.getItem('user');
-    if (!rawUser) return true;
+export default function AdminLayout({ standalone = false }: { standalone?: boolean }) {
+  const base = standalone ? '' : '/admin';
+  const home = standalone ? import.meta.env.VITE_MAIN_APP_URL || (import.meta.env.DEV ? 'http://localhost:5173' : '') : '';
+  const [session, setSession] = useState<Session>();
+  const [busy, setBusy] = useState(!!localStorage.getItem('token'));
+  const [error, setError] = useState('');
+  const [dark, setDark] = useState(localStorage.getItem('theme') === 'dark');
+  const check = useCallback(async (signal?: AbortSignal) => {
+    if (!localStorage.getItem('token')) { setSession(undefined); setBusy(false); return; }
     try {
-      const u = JSON.parse(rawUser);
-      return u.role !== 'admin';
-    } catch {
-      return true;
-    }
-  });
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [loggingIn, setLoggingIn] = useState(false);
-  const [loginError, setLoginError] = useState('');
-
+      const { data } = await api.get<Session>('/admin/session', { signal, timeout: 30000 });
+      if (!signal?.aborted) { setSession(data); setError(''); }
+    } catch (e) {
+      if (!signal?.aborted) { setSession(undefined); setError(failure(e)); }
+    } finally { if (!signal?.aborted) setBusy(false); }
+  }, []);
   useEffect(() => {
-    // If user is not logged in as admin, show the built-in login form
-    if (!user || user.role !== 'admin') {
-      setUnauthorized(true);
-    } else {
-      setUnauthorized(false);
-    }
-  }, [user]);
+    const ctrl = new AbortController();
+    const verify = () => void check(ctrl.signal);
+    verify();
+    window.addEventListener('focus', verify);
+    return () => { ctrl.abort(); window.removeEventListener('focus', verify); };
+  }, [check]);
 
-  useEffect(() => {
-    if (isDarkMode) {
-      document.documentElement.classList.add('dark');
-      localStorage.setItem('theme', 'dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-      localStorage.setItem('theme', 'light');
-    }
-  }, [isDarkMode]);
-
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoggingIn(true);
-    setLoginError('');
+  async function login(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setBusy(true); setError('');
     try {
-      const response = await api.post('/auth/login', { email, password });
-      const data = response.data;
-      if (data.user && data.user.role === 'admin') {
-        localStorage.setItem('token', data.token);
-        localStorage.setItem('user', JSON.stringify(data.user));
-        setUser(data.user);
-      } else {
-        setLoginError('Access denied: You must be an administrator to log in here.');
-      }
-    } catch (err: any) {
-      console.error('Admin login failed:', err);
-      const errMsg = err.response?.data?.message || 'Login failed. Please check your credentials and backend connection.';
-      setLoginError(errMsg);
-    } finally {
-      setLoggingIn(false);
-    }
-  };
-
-  const handleLogout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
-    setUser(null);
-  };
-
-  const navItems = [
-    { name: 'Admin Dashboard', path: '/admin', icon: ShieldCheck },
-    { name: 'Manage Users', path: '/admin/users', icon: Users },
-    { name: 'Configure Prompts', path: '/admin/prompts', icon: Sliders },
-  ];
-
-  if (unauthorized) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-dark-950 p-6 transition-colors duration-200">
-        <div className="max-w-md w-full bg-white dark:bg-dark-900 border border-slate-200 dark:border-slate-800/80 rounded-2xl p-8 shadow-2xl text-left">
-          <div className="w-16 h-16 bg-gradient-to-tr from-rose-500 to-amber-500 text-white rounded-2xl flex items-center justify-center mx-auto mb-6 shadow-lg shadow-rose-500/25 animate-none">
-            <ShieldCheck className="w-9 h-9" />
-          </div>
-          
-          <div className="text-center mb-8">
-            <h2 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">CareerCopilot Admin Portal</h2>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Secure administrator access
-            </p>
-          </div>
-
-          {loginError && (
-            <div className="mb-6 p-4 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-sm flex items-start gap-2">
-              <Lock className="w-5 h-5 flex-shrink-0 mt-0.5" />
-              <span>{loginError}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleLogin} className="space-y-5">
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-                Email Address
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Mail className="w-5 h-5" />
-                </div>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="admin@prepai.com"
-                  className="w-full pl-11 pr-4 py-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-dark-950 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 transition-all text-sm"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-                Password
-              </label>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <Lock className="w-5 h-5" />
-                </div>
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full pl-11 pr-12 py-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-dark-950 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500/20 focus:border-rose-500 transition-all text-sm"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-350"
-                >
-                  {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-                </button>
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={loggingIn}
-              className="w-full inline-flex items-center justify-center px-6 py-3 rounded-xl bg-gradient-to-r from-rose-500 to-amber-500 text-white font-bold text-sm shadow-lg shadow-rose-500/20 hover:opacity-95 transition-opacity disabled:opacity-50 cursor-pointer"
-            >
-              {loggingIn ? (
-                <>
-                  <Loader2 className="w-5 h-5 mr-2 animate-spin" />
-                  Authenticating...
-                </>
-              ) : (
-                'Sign In to Dashboard'
-              )}
-            </button>
-          </form>
-
-          <div className="mt-8 pt-6 border-t border-slate-100 dark:border-slate-800/60 text-center">
-            <a
-              href={`${mainAppUrl}/login`}
-              className="inline-flex items-center justify-center text-xs font-bold text-slate-500 dark:text-slate-400 hover:text-rose-500 dark:hover:text-rose-450 transition-colors"
-            >
-              <ArrowLeft className="w-4 h-4 mr-1.5" />
-              Go to Candidate Login
-            </a>
-          </div>
-        </div>
-      </div>
-    );
+      const { data } = await api.post('/auth/login', { email: String(form.get('email')).trim(), password: form.get('password') });
+      if (data.user?.role !== 'admin') { setError('This account has no admin access.'); return; }
+      localStorage.setItem('token', data.token);
+      localStorage.setItem('refreshToken', data.refreshToken);
+      localStorage.setItem('user', JSON.stringify(data.user));
+      await check();
+    } catch (e) { setError(failure(e)); }
+    finally { setBusy(false); }
   }
 
-  return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-dark-950 transition-colors duration-200">
-      {/* Desktop Sidebar */}
-      <aside className="hidden md:flex flex-col w-64 bg-white dark:bg-dark-900 border-r border-slate-200 dark:border-slate-800/60 sticky top-0 h-screen transition-colors">
-        <div className="h-16 flex items-center px-6 border-b border-slate-200 dark:border-slate-800/60 gap-2">
-          <span className="text-xl font-bold bg-gradient-to-r from-rose-500 to-amber-500 bg-clip-text text-transparent">
-            CareerCopilot Admin
-          </span>
-          <span className="text-[10px] px-2 py-0.5 rounded bg-rose-500/10 text-rose-500 font-extrabold border border-rose-500/20">
-            SYSTEM
-          </span>
-        </div>
-
-        <nav className="flex-1 py-6 px-4 space-y-1">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = location.pathname === item.path;
-            return (
-              <Link
-                key={item.name}
-                to={item.path}
-                className={`flex items-center px-4 py-3 rounded-xl transition-all duration-150 font-semibold text-sm ${
-                  isActive
-                    ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-l-4 border-rose-500'
-                    : 'text-slate-650 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-dark-800/40 hover:text-slate-900'
-                }`}
-              >
-                <Icon className={`w-5 h-5 mr-3 ${isActive ? 'text-rose-500' : 'text-slate-400'}`} />
-                {item.name}
-              </Link>
-            );
-          })}
-        </nav>
-
-        {/* System Settings & back toggle */}
-        <div className="p-4 border-t border-slate-200 dark:border-slate-800/60 flex flex-col gap-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-400">Theme</span>
-            <button
-              onClick={() => setIsDarkMode(!isDarkMode)}
-              className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-dark-800 dark:hover:bg-dark-700 text-slate-650 dark:text-slate-350 transition-colors"
-            >
-              {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-          </div>
-
-          <button
-            onClick={handleLogout}
-            className="w-full flex items-center justify-center px-4 py-2.5 rounded-xl border border-rose-250 dark:border-rose-900/40 hover:bg-rose-50 dark:hover:bg-rose-950/20 text-rose-600 dark:text-rose-400 font-bold text-xs transition-colors cursor-pointer"
-          >
-            <LogOut className="w-4 h-4 mr-2" />
-            Log Out Admin
-          </button>
-
-          <a
-            href={`${mainAppUrl}/dashboard`}
-            className="w-full flex items-center justify-center px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-dark-800 text-slate-650 dark:text-slate-350 font-bold text-xs transition-colors"
-          >
-            <ArrowLeft className="w-4 h-4 mr-2" />
-            Candidate Dashboard
-          </a>
+  function logout() {
+    for (const key of ['user', 'token', 'refreshToken']) localStorage.removeItem(key);
+    window.location.replace(base || '/');
+  }
+  const brand = <div className="ad-brand"><span><AudioLines/></span>CareerCopilot</div>;
+  const accountLink = (!standalone || home) && <a className="ad-back" href={home + '/dashboard'}><ArrowLeft/>Back to workspace</a>;
+  return <div className="ad-root" data-dark={dark}>
+    {!session ? <div className="ad-gate"><form className="ad-card" onSubmit={login}>
+      {brand}<h1>Admin sign in</h1>
+      {error && <p role="alert">{error}</p>}
+      {busy ? <p role="status">Checking access…</p> : <>
+        <label>Email<input name="email" type="email" autoComplete="username" required/></label>
+        <label>Password<input name="password" type="password" autoComplete="current-password" required/></label>
+        <button className="ad-primary" type="submit">Sign in</button>
+        {error && localStorage.getItem('token') && <button type="button" onClick={() => check()}>Retry access check</button>}
+        {accountLink}
+      </>}
+    </form></div> : <div className="ad-shell">
+      <aside>{brand}
+        <div className="ad-section">Administration</div>
+        <nav>{sections.map(({ route, icon: Icon, name }) =>
+          <NavLink key={route} to={base + route || '/'} end><Icon/>{name}</NavLink>)}</nav>
+        <div className="ad-bottom">{accountLink}
+          <button onClick={() => { setDark(!dark); localStorage.setItem('theme', dark ? 'light' : 'dark'); }}>
+            {dark ? <Sun/> : <Moon/>}{dark ? 'Light' : 'Dark'} mode</button>
+          <button onClick={logout}><LogOut/>Sign out</button>
         </div>
       </aside>
-
-      {/* Mobile view Header */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className="md:hidden h-16 bg-white dark:bg-dark-900 border-b border-slate-200 dark:border-slate-800/60 flex items-center justify-between px-6 sticky top-0 z-40 transition-colors">
-          <span className="text-lg font-bold bg-gradient-to-r from-rose-500 to-amber-500 bg-clip-text text-transparent">CareerCopilot Admin</span>
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => setIsDarkMode(!isDarkMode)}
-              className="p-2 rounded-lg bg-slate-100 dark:bg-dark-800 text-slate-600 dark:text-slate-300 animate-none"
-            >
-              {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-            <button
-              onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-              className="p-2 rounded-lg bg-slate-100 dark:bg-dark-800 text-slate-600 dark:text-slate-300"
-            >
-              {isMobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-            </button>
-          </div>
-        </header>
-
-        {/* Mobile drawer */}
-        {isMobileMenuOpen && (
-          <div className="md:hidden fixed inset-0 z-35 bg-slate-900/60 backdrop-blur-sm" onClick={() => setIsMobileMenuOpen(false)}>
-            <nav className="w-72 bg-white dark:bg-dark-900 h-full p-6 flex flex-col shadow-2xl" onClick={e => e.stopPropagation()}>
-              <div className="flex items-center justify-between mb-8">
-                <span className="text-lg font-bold text-rose-500">CareerCopilot Admin</span>
-                <button onClick={() => setIsMobileMenuOpen(false)} className="p-1 rounded bg-slate-100 dark:bg-dark-800 text-slate-500">
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              <div className="flex-1 space-y-1">
-                {navItems.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = location.pathname === item.path;
-                  return (
-                    <Link
-                      key={item.name}
-                      to={item.path}
-                      onClick={() => setIsMobileMenuOpen(false)}
-                      className={`flex items-center px-4 py-3 rounded-xl font-semibold text-sm ${
-                        isActive
-                          ? 'bg-rose-50 dark:bg-dark-800 text-rose-600 dark:text-rose-400'
-                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100'
-                      }`}
-                    >
-                      <Icon className="w-5 h-5 mr-3" />
-                      {item.name}
-                    </Link>
-                  );
-                })}
-              </div>
-
-              <div className="pt-6 border-t border-slate-200 dark:border-slate-800/60 flex flex-col gap-3">
-                <button
-                  onClick={() => {
-                    setIsMobileMenuOpen(false);
-                    handleLogout();
-                  }}
-                  className="w-full flex items-center justify-center px-4 py-2.5 rounded-xl border border-rose-250 text-rose-600 font-bold text-xs"
-                >
-                  <LogOut className="w-4 h-4 mr-2" /> Log Out Admin
-                </button>
-                <a
-                  href={`${mainAppUrl}/dashboard`}
-                  className="w-full flex items-center justify-center px-4 py-2.5 rounded-xl border border-slate-250 text-slate-650 font-bold text-xs"
-                >
-                  <ArrowLeft className="w-4 h-4 mr-2" /> Back to Candidate
-                </a>
-              </div>
-            </nav>
-          </div>
-        )}
-
-        <main className="flex-1 p-6 md:p-10 max-w-7xl w-full mx-auto overflow-y-auto">
-          {children}
-        </main>
+      <div className="ad-work">
+        <div className="ad-top"><div><ShieldCheck/>Admin console</div>
+          <span className="ad-badge violet">{session.owner ? 'Owner' : 'Admin'}</span>
+          <span title={session.email} className="ad-email">{session.email}</span>
+          <span className="ad-avatar">{initials(session.email)}</span>
+          <button aria-label="Sign out" onClick={logout}><LogOut/></button>
+        </div>
+        <main><Outlet context={{ session, base }}/></main>
       </div>
-    </div>
-  );
+    </div>}
+  </div>;
+}
+
+export function ActivityList({ entries }: { entries: Activity[] }) {
+  if (!entries.length) return <div className="ad-empty">No admin changes recorded yet.</div>;
+  return <div>{entries.map(item => <div className="ad-event" key={item._id}>
+    <div className="ad-avatar">{initials(item.adminEmail)}</div>
+    <div><b>{item.action}</b>{item.details && <span> · {item.details}</span>}<small>{item.adminEmail}</small></div>
+    <time>{date(item.createdAt)}<small>{new Date(item.createdAt).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}</small></time>
+  </div>)}</div>;
+}
+
+export function AdminActivity() {
+  const { data, error, reload } = useResource<Activity[]>('logs');
+  return <><PageTitle title="Activity" subtitle="The 100 most recent admin changes." reload={reload}/>
+    <section className="ad-card">{data ? <ActivityList entries={data}/> : <State error={error} reload={reload}/>}</section></>;
 }
