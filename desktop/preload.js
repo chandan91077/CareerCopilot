@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  platform: process.platform,
   // ── Screen capture events (from Ctrl+Enter shortcut or button) ──
   onScreenCapture: (callback) =>
     ipcRenderer.on('screen-captured', (event, base64Image) => callback(base64Image)),
@@ -24,9 +25,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // ── History sync ─────────────────────────────────────────────────
   syncHistoryState: (state) => ipcRenderer.invoke('sync-history-state', state),
-
-  // ── Diagnostics: check if Electron granted media permissions ─────
-  checkMediaPermissions: () => ipcRenderer.invoke('check-media-permissions'),
 
   // ── Remote mouse/keyboard execution ──────────────────────────────
   executeRemoteInput: (input) => ipcRenderer.invoke('execute-remote-input', input),

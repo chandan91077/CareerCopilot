@@ -1,116 +1,92 @@
-import { Server as SocketServer, Socket } from 'socket.io';
+import { randomBytes } from 'crypto';
+import jwt from 'jsonwebtoken';
+import { Server, Socket } from 'socket.io';
 import { ScreenShareService } from '../services/screenShare.service';
 
-export function setupScreenShareSocket(io: SocketServer) {
-  io.on('connection', (socket: Socket) => {
-    console.log(`[SOCKET:SCREEN-SHARE] Client connected: ${socket.id}`);
+type Role = 'host' | 'viewer';
+type Call = { host?: Socket; viewer?: Socket; timer: NodeJS.Timeout; owner: string };
+const calls = new Map<string, Call>();
+// Like the in-memory Socket.IO adapter, tickets live on the signalling process.
+const ticketKey = randomBytes(32);
 
-    // Candidate registers as host/presenter for a session room
-    socket.on('screen-share:host-register', async (data: { sessionId: string }) => {
-      const { sessionId } = data;
-      if (!sessionId) return;
-      const room = `screen-share:${sessionId.toUpperCase()}`;
-      socket.join(room);
-      (socket as any).screenSessionId = sessionId.toUpperCase();
-      (socket as any).isHost = true;
-      console.log(`[SOCKET:SCREEN-SHARE] Host registered in room ${room} (Socket: ${socket.id})`);
-      io.to(room).emit('screen-share:host-ready', { sessionId, hostSocketId: socket.id });
-    });
+export function issueShareTicket(sessionId: string, role: Role, expiresAt: string) {
+  return jwt.sign({ sessionId, role, exp: Math.floor(Date.parse(expiresAt) / 1000) }, ticketKey);
+}
 
-    // Viewer joins an authorized screen sharing session room
-    socket.on('screen-share:join-room', async (data: { sessionId: string }) => {
-      const { sessionId } = data;
-      if (!sessionId) return;
+export function endCall(id: string, reason = 'stopped') {
+  const call = calls.get(id);
+  if (!call) return;
+  calls.delete(id);
+  clearTimeout(call.timer);
+  for (const peer of [call.host, call.viewer]) {
+    peer?.emit('ended', reason);
+    peer?.disconnect();
+  }
+}
 
-      const cleanSessionId = sessionId.toUpperCase();
-      const session = await ScreenShareService.getSession(cleanSessionId);
+export function endPreviousCalls(owner: string, except: string) {
+  for (const [id, call] of calls) {
+    if (call.owner === owner && id !== except) endCall(id);
+  }
+}
 
-      if (!session || session.status !== 'active') {
-        socket.emit('screen-share:error', { message: 'Session is not active or expired' });
-        return;
+export function setupScreenShareSocket(io: Server) {
+  const share = io.of('/screen-share');
+  share.use(async (socket, next) => {
+    try {
+      const { sessionId, role } = jwt.verify(socket.handshake.auth.ticket, ticketKey) as jwt.JwtPayload;
+      const session = await ScreenShareService.getSession(sessionId);
+      if (!session || session.status !== 'active' || Date.parse(session.expiresAt) <= Date.now()) {
+        return next(new Error('This share has ended or expired.'));
       }
+      socket.data = { role, session };
+      next();
+    } catch {
+      next(new Error('Please create or join the session again.'));
+    }
+  });
 
-      const room = `screen-share:${cleanSessionId}`;
-      socket.join(room);
-      (socket as any).screenSessionId = cleanSessionId;
-      (socket as any).isHost = false;
-      console.log(`[SOCKET:SCREEN-SHARE] Viewer joined room ${room} (Socket: ${socket.id})`);
-
-      // Notify the host candidate that a viewer has joined and is ready for WebRTC offer
-      socket.to(room).emit('screen-share:viewer-joined', {
-        sessionId: cleanSessionId,
-        viewerSocketId: socket.id,
+  share.on('connection', socket => {
+    const role: Role = socket.data.role;
+    const { sessionId: id, expiresAt, candidateId } = socket.data.session;
+    const remaining = Date.parse(expiresAt) - Date.now();
+    let call = calls.get(id);
+    if (!call) {
+      call = { owner: candidateId, timer: setTimeout(() => endCall(id, 'expired'), remaining) };
+      calls.set(id, call);
+    }
+    if (call[role]) {
+      socket.emit('ended', 'occupied');
+      return socket.disconnect();
+    }
+    call[role] = socket;
+    const peer = () => role === 'host' ? call.viewer : call.host;
+    // Never trust a client-supplied room or target. Only the matched peer may receive signals.
+    const relay = (event: string) => {
+      socket.on(event, payload => {
+        if (call[role] === socket && calls.get(id) === call) peer()?.emit(event, payload);
       });
-    });
-
-    // Candidate sends SDP offer to viewer
-    socket.on('screen-share:offer', (data: { sessionId: string; offer: any; targetSocketId?: string }) => {
-      const { sessionId, offer, targetSocketId } = data;
-      const room = `screen-share:${sessionId.toUpperCase()}`;
-      console.log(`[SOCKET:SCREEN-SHARE] Relaying WebRTC SDP offer in room ${room}`);
-
-      if (targetSocketId) {
-        io.to(targetSocketId).emit('screen-share:offer', { offer, senderSocketId: socket.id });
-      } else {
-        socket.to(room).emit('screen-share:offer', { offer, senderSocketId: socket.id });
-      }
-    });
-
-    // Viewer sends SDP answer back to candidate
-    socket.on('screen-share:answer', (data: { sessionId: string; answer: any; targetSocketId?: string }) => {
-      const { sessionId, answer, targetSocketId } = data;
-      const room = `screen-share:${sessionId.toUpperCase()}`;
-      console.log(`[SOCKET:SCREEN-SHARE] Relaying WebRTC SDP answer in room ${room}`);
-
-      if (targetSocketId) {
-        io.to(targetSocketId).emit('screen-share:answer', { answer, senderSocketId: socket.id });
-      } else {
-        socket.to(room).emit('screen-share:answer', { answer, senderSocketId: socket.id });
-      }
-    });
-
-    // ICE Candidate relay
-    socket.on('screen-share:ice-candidate', (data: { sessionId: string; candidate: any; targetSocketId?: string }) => {
-      const { sessionId, candidate, targetSocketId } = data;
-      const room = `screen-share:${sessionId.toUpperCase()}`;
-
-      if (targetSocketId) {
-        io.to(targetSocketId).emit('screen-share:ice-candidate', { candidate, senderSocketId: socket.id });
-      } else {
-        socket.to(room).emit('screen-share:ice-candidate', { candidate, senderSocketId: socket.id });
-      }
-    });
-
-    // Remote mouse & keyboard control relay from viewer to host
-    socket.on('screen-share:remote-input', (data: { sessionId: string; input: any }) => {
-      const { sessionId, input } = data;
-      if (!sessionId) return;
-      const room = `screen-share:${sessionId.toUpperCase()}`;
-      socket.to(room).emit('screen-share:remote-input', { input });
-    });
-
-    // Candidate explicitly stops screen sharing
-    socket.on('screen-share:stop', (data: { sessionId: string }) => {
-      const { sessionId } = data;
-      const room = `screen-share:${sessionId.toUpperCase()}`;
-      console.log(`[SOCKET:SCREEN-SHARE] Host stopped screen sharing in room ${room}`);
-      io.to(room).emit('screen-share:stopped', { sessionId });
-    });
-
-    // Handle disconnects
+    };
+    relay('ice');
+    if (role === 'host') {
+      relay('offer');
+      relay('control-permission');
+      socket.on('stop', () => {
+        if (calls.get(id)?.host === socket) endCall(id);
+      });
+    } else {
+      relay('answer');
+      relay('remote-input');
+    }
     socket.on('disconnect', () => {
-      const sessionId = (socket as any).screenSessionId;
-      const isHost = (socket as any).isHost;
-
-      if (sessionId) {
-        const room = `screen-share:${sessionId}`;
-        console.log(`[SOCKET:SCREEN-SHARE] Socket ${socket.id} (${isHost ? 'Host' : 'Viewer'}) disconnected from ${room}`);
-        if (isHost) {
-          io.to(room).emit('screen-share:host-disconnected', { sessionId });
-        } else {
-          io.to(room).emit('screen-share:viewer-disconnected', { sessionId, viewerSocketId: socket.id });
-        }
-      }
+      if (calls.get(id) !== call || call[role] !== socket) return;
+      delete call[role];
+      peer()?.emit('peer-left');
+      if (!peer()) endCall(id);
     });
+    if (call.host && call.viewer) {
+      call.viewer.emit('paired');
+      call.host.emit('paired');
+    }
   });
 }

@@ -1,6 +1,20 @@
 import { Response } from 'express';
+import { createHmac, randomUUID } from 'crypto';
+import { endCall, endPreviousCalls, issueShareTicket } from '../socket/screenShare.socket';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { ScreenShareService } from '../services/screenShare.service';
+
+// Optional coturn REST credentials expire with the share. Never send the
+// relay's shared secret or a permanent TURN password to the client.
+function iceServers(expiresAt: string) {
+  const stun = { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] };
+  const urls = process.env.TURN_URLS?.split(',').map(url => url.trim()).filter(url => /^turns?:\S+$/.test(url));
+  const secret = process.env.TURN_SECRET;
+  if (!secret || !urls?.length) return [stun];
+  const username = Math.ceil(Date.parse(expiresAt) / 1000) + ':' + randomUUID();
+  const credential = createHmac('sha1', secret).update(username).digest('base64');
+  return [stun, { urls, username, credential }];
+}
 
 export class ScreenShareController {
   /**
@@ -13,10 +27,16 @@ export class ScreenShareController {
         return res.status(401).json({ message: 'Authentication required' });
       }
 
-      const durationMinutes = req.body.durationMinutes ? parseInt(req.body.durationMinutes, 10) : 60;
+      const durationMinutes = Number(req.body.durationMinutes ?? 60);
+      if (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 60) {
+        return res.status(400).json({ message: 'Choose a duration from 1 to 60 minutes.' });
+      }
       const result = await ScreenShareService.createSession(req.user.id, durationMinutes);
 
-      return res.status(201).json(result);
+      endPreviousCalls(req.user.id, result.sessionId);
+      return res.status(201).json({
+        ...result, iceServers: iceServers(result.expiresAt), ticket: issueShareTicket(result.sessionId, 'host', result.expiresAt)
+      });
     } catch (error: any) {
       console.error('[SCREEN-SHARE] Error creating session:', error);
       return res.status(500).json({ message: 'Failed to create screen sharing session' });
@@ -34,16 +54,18 @@ export class ScreenShareController {
       }
 
       const { sessionId, password } = req.body;
-      if (!sessionId || !password) {
+      if (typeof sessionId !== 'string' || typeof password !== 'string' || !sessionId || !password) {
         return res.status(400).json({ message: 'Session ID and Password are required' });
       }
 
       const result = await ScreenShareService.joinSession(sessionId, password);
-      if (!result.ok) {
+      if (!result.ok || !result.sessionId || !result.expiresAt) {
         return res.status(result.statusCode || 400).json({ message: result.error });
       }
 
-      return res.json(result);
+      return res.json({
+        ...result, iceServers: iceServers(result.expiresAt), ticket: issueShareTicket(result.sessionId, 'viewer', result.expiresAt)
+      });
     } catch (error: any) {
       console.error('[SCREEN-SHARE] Error joining session:', error);
       return res.status(500).json({ message: 'Failed to validate screen sharing credentials' });
@@ -70,6 +92,7 @@ export class ScreenShareController {
         return res.status(result.statusCode || 400).json({ message: result.error });
       }
 
+      endCall(result.sessionId!);
       return res.json({ message: 'Screen sharing session stopped successfully', sessionId: result.sessionId });
     } catch (error: any) {
       console.error('[SCREEN-SHARE] Error stopping session:', error);

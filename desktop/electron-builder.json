@@ -6,6 +6,7 @@
   },
   "files": [
     "main.js",
+    "media.js",
     "preload.js",
     "package.json",
     "assets/**/*",
@@ -16,8 +17,7 @@
     }
   ],
   "win": {
-    "target": "nsis",
-    "icon": "assets/icon.ico"
+    "target": "nsis"
   },
   "nsis": {
     "oneClick": false,

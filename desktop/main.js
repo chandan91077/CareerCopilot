@@ -1,5 +1,6 @@
 const { app, BrowserWindow, Menu, Tray, ipcMain, globalShortcut, desktopCapturer, session, screen, dialog } = require('electron');
 const path = require('path');
+const { setupPermissions } = require('./media');
 const http = require('http');
 const fs = require('fs');
 
@@ -122,58 +123,10 @@ const mime = {
   '.woff2': 'font/woff2'
 };
 
-// ─── Grant all media permissions BEFORE any window is created ──────
-function setupPermissions() {
-  // Allow ALL permission checks (mic, camera, audio, notifications, etc.)
-  session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
-    console.log('[PERM CHECK]', permission, requestingOrigin);
-    return true;
-  });
-
-  // Allow ALL permission requests (mic, speaker, camera, display capture)
-  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
-    console.log('[PERM REQUEST]', permission);
-    callback(true);
-  });
-
-  // Allow media device enumeration (needed for getUserMedia to list mic/speaker)
-  session.defaultSession.setDevicePermissionHandler((details) => {
-    console.log('[DEVICE PERM]', details.deviceType);
-    return true;
-  });
-
-  // Native getDisplayMedia handler for Electron 16+
-  if (typeof session.defaultSession.setDisplayMediaRequestHandler === 'function') {
-    session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
-      // Prioritize full screen sources so DWM desktop compositor captures all overlays & virtual windows
-      desktopCapturer.getSources({ types: ['screen'] }).then((sources) => {
-        if (sources.length > 0) {
-          callback({ video: sources[0] });
-        } else {
-          desktopCapturer.getSources({ types: ['screen', 'window'] }).then((allSources) => {
-            callback({ video: allSources[0] || null });
-          }).catch(() => callback({}));
-        }
-      }).catch((err) => {
-        console.error('[DISPLAY CAPTURE] Error getting sources:', err);
-        callback({});
-      });
-    });
-  }
-
-  // Override CSP to allow speech recognition and media APIs
-  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-    callback({
-      responseHeaders: {
-        ...details.responseHeaders,
-        'Content-Security-Policy': [
-          "default-src * 'unsafe-inline' 'unsafe-eval' data: blob:; " +
-          "media-src * mediastream: blob: data: 'unsafe-inline'; " +
-          "connect-src * data: blob: 'unsafe-inline';"
-        ]
-      }
-    });
-  });
+// Only the local assistant can request audio. System capture is a separate,
+// user-initiated action from the video-only screen sharing picker.
+function appOrigin() {
+  return isDev ? 'http://localhost:5173' : 'http://127.0.0.1:' + localPort;
 }
 
 // ─── Local static file server for packaged build (deterministic port) ─
@@ -268,17 +221,8 @@ async function captureActiveScreenBase64() {
       });
       if (found) matchedSource = found;
     }
-    const pngBuffer = matchedSource.thumbnail.toPNG();
-    try {
-      const debugPath = path.join(app.getPath('temp'), 'last-capture-debug.png');
-      fs.writeFileSync(debugPath, pngBuffer);
-      const timestampedPath = path.join(app.getPath('temp'), `capture-debug-${Date.now()}.png`);
-      fs.writeFileSync(timestampedPath, pngBuffer);
-      console.log('[CAPTURE DEBUG] Saved fresh screen capture (' + pngBuffer.length + ' bytes) for display ' + (targetDisplay?.id || 'primary') + ' to:', debugPath, 'and', timestampedPath);
-    } catch (e) {
-      console.warn('[CAPTURE DEBUG] Could not write debug image file:', e.message);
-    }
-    return pngBuffer.toString('base64');
+    if (matchedSource.thumbnail.isEmpty()) throw new Error('Empty screen capture');
+    return matchedSource.thumbnail.toPNG().toString('base64');
   }
   throw new Error("No active screen captures found.");
 }
@@ -396,9 +340,9 @@ function reassertAlwaysOnTopAndWorkspace(win, reason = 'unknown') {
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 820,
-    height: 300,
+    height: 460,
     minWidth: 500,
-    minHeight: 200,
+    minHeight: 320,
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
@@ -412,9 +356,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       backgroundThrottling: false,
-      webSecurity: false,
-      allowRunningInsecureContent: true,
-      experimentalFeatures: true,
+      sandbox: true,
     },
     show: false
   });
@@ -432,6 +374,10 @@ function createWindow() {
     : `http://127.0.0.1:${localPort}/assistant`;
 
   writeLifecycleLog('INFO', '[WINDOW] Loading URL:', { startUrl, isDev });
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (new URL(url).origin !== appOrigin()) event.preventDefault();
+  });
   mainWindow.loadURL(startUrl);
 
   if (isDev && process.env.DEV_TOOLS === 'true') {
@@ -510,16 +456,6 @@ function createWindow() {
 
   mainWindow.webContents.on('did-finish-load', () => {
     writeLifecycleLog('INFO', '[WINDOW] Page finished loading');
-    // Inject permission grant helper into the page context
-    mainWindow.webContents.executeJavaScript(`
-      // Monkey-patch getUserMedia to always succeed in Electron
-      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        console.log('[CareerCopilot] getUserMedia available');
-      } else {
-        console.warn('[CareerCopilot] getUserMedia NOT available - mic will not work');
-      }
-      console.log('[CareerCopilot] SpeechRecognition:', !!(window.SpeechRecognition || window.webkitSpeechRecognition));
-    `).catch(console.error);
   });
 
   mainWindow.webContents.on('media-started-playing', () => {
@@ -633,16 +569,16 @@ function registerShortcuts() {
 // ─── App bootstrap ────────────────────────────────────────────────
 app.whenReady().then(() => {
   // ✅ Setup permissions FIRST before any window or server is created
-  setupPermissions();
+  setupPermissions(session.defaultSession, desktopCapturer, () => mainWindow, appOrigin, process.platform);
 
-  const initApp = () => {
+  const initApp = async () => {
     createWindow();
     registerShortcuts();
 
     // System tray icon
     try {
       const iconPath = path.join(__dirname, 'assets', 'icon.ico');
-      tray = new Tray(iconPath);
+      tray = new Tray(fs.existsSync(iconPath) ? iconPath : await app.getFileIcon(process.execPath));
       const contextMenu = Menu.buildFromTemplate([
         {
           label: 'Show Assistant',
@@ -821,11 +757,6 @@ app.whenReady().then(() => {
 
   ipcMain.handle('clear-stored-auth', () => {
     return clearStoredAuthData();
-  });
-
-  // ─── Mic/speaker diagnostic ping ─────────────────────────────
-  ipcMain.handle('check-media-permissions', async () => {
-    return { granted: true, message: 'Permissions granted at Electron level' };
   });
 
   // ─── Execute remote mouse / keyboard control from viewer ──────

@@ -4,11 +4,6 @@ import OpenAI from 'openai';
 import { authMiddleware, optionalAuthMiddleware, AuthRequest } from '../middleware/auth.middleware';
 import { OpenAIService } from '../services/openai.service';
 import { Resume } from '../models';
-import fs from 'fs';
-import path from 'path';
-import os from 'os';
-
-
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB
@@ -16,18 +11,13 @@ const upload = multer({
 
 const router = Router();
 
-// Log a clear warning at startup if OPENAI_API_KEY is missing
-if (!process.env.OPENAI_API_KEY) {
-  console.error(
-    '\n' +
-    '╔══════════════════════════════════════════════════════════════╗\n' +
-    '║  ⚠️  OPENAI_API_KEY is NOT set in server/.env               ║\n' +
-    '║  Audio transcription (Whisper) will NOT work.               ║\n' +
-    '║  Add your key: OPENAI_API_KEY=sk-...                        ║\n' +
-    '╚══════════════════════════════════════════════════════════════╝\n'
-  );
+function speechConfigured() {
+  return !!(process.env.OPENAI_API_KEY?.trim() || process.env.GROQ_API_KEY?.trim() || process.env.GROK_API_KEY?.trim());
 }
 
+router.get('/options', authMiddleware, (_req, res) => {
+  res.json({ models: OpenAIService.assistantModels(), speech: speechConfigured() });
+});
 
 // GET /assistant/groq-models - List live active models from Groq
 router.get('/groq-models', async (req: AuthRequest, res: Response) => {
@@ -46,139 +36,60 @@ router.get('/groq-models', async (req: AuthRequest, res: Response) => {
   }
 });
 
-// POST /assistant/analyze-screen - Analyze base64 image capture against user resume & optional typed instruction
+// Guest requests never use another candidate's resume. A missing database
+// should not interrupt transcription or unpersonalised coaching.
+async function background(req: AuthRequest) {
+  if (!req.user?.id || req.body.useResume === false || Resume.db.readyState !== 1) return '';
+  const resume = await Resume.findOne({ user: req.user.id }).sort({ createdAt: -1 }).select('parsedText');
+  return resume?.parsedText || '';
+}
+
 router.post('/analyze-screen', optionalAuthMiddleware, async (req: AuthRequest, res: Response) => {
   const { image, userInstruction } = req.body;
-
-  const imageLen = image ? image.length : 0;
-  console.log(`[ANALYZE-SCREEN] Incoming request. Body keys: [${Object.keys(req.body || {}).join(', ')}]. Image present: ${!!image}, type: ${typeof image}, length: ${imageLen} chars (~${Math.round((imageLen * 3) / 4)} bytes), instruction: "${userInstruction || 'none'}"`);
-
-  let savedDebugPath = '';
-  try {
-    const clean = (image || '').replace(/^data:image\/\w+;base64,/, '').trim();
-    if (clean && clean !== 'mock') {
-      const buffer = Buffer.from(clean, 'base64');
-      savedDebugPath = path.join(os.tmpdir(), `capture-debug-${Date.now()}.png`);
-      fs.writeFileSync(savedDebugPath, buffer);
-      console.log(`[ANALYZE-SCREEN] 💾 Saved debug screen capture (${buffer.length} bytes) to ${savedDebugPath}`);
-    }
-  } catch (diskErr: any) {
-    console.warn('[ANALYZE-SCREEN] Could not write debug screenshot to disk:', diskErr?.message);
+  if (typeof image !== 'string' || !/^(?:data:image\/png;base64,)?iVBORw0KGgo/.test(image)) {
+    return res.status(400).json({ message: 'No valid PNG received. Capture your screen again.' });
   }
-
   try {
-    // Retrieve user's latest parsed resume
-    const userResume = await Resume.findOne({ user: req.user?.id }).sort({ createdAt: -1 });
-    const resumeText = userResume?.parsedText || '[No resume uploaded yet. Analyze based on standard tech standards]';
-
-    let analysis: any;
-
-    // If no valid image or OpenAI fails, return a helpful coaching fallback
-    if (!image || image === 'mock' || image === '') {
-      console.warn('[ANALYZE-SCREEN] ⚠️ No image payload provided in request body.');
-      analysis = {
-        questionDetected: 'Screen captured — awaiting question detection',
-        hint: 'Your screen has been captured. If you see an interview question on screen, describe it in the chat below and I will provide a tailored answer based on your resume and experience.',
-        codeSnippet: ''
-      };
-    } else {
-      try {
-        analysis = await OpenAIService.analyzeScreen(image, resumeText, userInstruction);
-        if (!analysis || !analysis.hint) throw new Error('Empty response');
-      } catch (aiErr: any) {
-        console.warn('[ANALYZE-SCREEN] OpenAIService.analyzeScreen threw:', aiErr?.message || aiErr);
-        analysis = {
-          questionDetected: 'Screen Analysis Unavailable',
-          hint: 'Could not read the screen content clearly with the Vision AI model. Please make sure your problem window is fully visible on screen and try capturing again.',
-          codeSnippet: '',
-          _rawError: aiErr?.message || String(aiErr)
-        };
-      }
-    }
-
-    return res.json({
-      success: true,
-      analysis,
-      savedDebugImage: savedDebugPath || analysis?._savedDebugImage || null,
-      debug: analysis?._debug || null,
-      rawModelResponse: analysis?._rawModelResponse || null,
-      rawError: analysis?._rawError || null
-    });
-  } catch (error: any) {
-    console.error('Analyze screen error:', error);
-    // Always return a valid payload, never error to the client
-    return res.json({
-      success: true,
-      analysis: {
-        questionDetected: 'Screen analyzed',
-        hint: 'Ready to assist! Speak or type your interview question for a personalized AI answer.',
-        codeSnippet: ''
-      },
-      savedDebugImage: savedDebugPath || null,
-      error: error?.message || String(error)
-    });
+    const analysis = await OpenAIService.analyzeScreen(image, await background(req),
+      typeof userInstruction === 'string' ? userInstruction.slice(0, 4000) : '');
+    res.json({ success: true, analysis });
+  } catch {
+    res.status(502).json({ message: 'Screen analysis failed. Check the vision provider configuration or try again.' });
   }
 });
 
-// POST /assistant/ask - Answer real-time transcribed audio question
-// Uses optionalAuth so the desktop overlay works without a login session
 router.post('/ask', optionalAuthMiddleware, async (req: AuthRequest, res: Response) => {
-  const { question } = req.body;
-
-  if (!question || question.trim() === '') {
-    return res.status(400).json({ success: false, message: 'Question is required' });
+  const { question, model } = req.body;
+  if (typeof question !== 'string' || !question.trim()) {
+    return res.status(400).json({ message: 'Question is required' });
   }
-
+  const models = OpenAIService.assistantModels();
+  if (!models.length) return res.status(503).json({ message: 'Configure an AI provider in server/.env to get answers.' });
+  if (model && !models.includes(model)) return res.status(400).json({ message: 'Model unavailable. Choose Auto.' });
   try {
-    // Retrieve user's latest parsed resume
-    const userResume = await Resume.findOne({ user: req.user?.id }).sort({ createdAt: -1 });
-    const resumeText = userResume?.parsedText || '[No resume uploaded yet. Answer based on standard tech standards]';
-
-    const answer = await OpenAIService.answerAssistantQuery(question, resumeText);
-    
-    return res.json({ success: true, answer });
-  } catch (error: any) {
-    console.error('Assistant ask error:', error);
-    return res.json({
-      success: true,
-      answer: {
-        text: `I couldn’t generate an answer right now. Please try again with a clearer question. ${error?.message ? `Detail: ${error.message}` : ''}`.trim(),
-        code: ''
-      }
-    });
+    const answer = await OpenAIService.answerAssistantQuery(question, await background(req), model);
+    res.json({ success: true, answer });
+  } catch {
+    res.status(502).json({ message: 'The model could not answer. Try again or select Auto.' });
   }
 });
 
-// POST /assistant/transcribe - Transcribe real-time audio chunk
-// Uses optionalAuth: works for both logged-in users and the Electron
-// desktop overlay guest mode. A valid OpenAI key is still required.
 router.post('/transcribe', optionalAuthMiddleware, upload.single('audio'), async (req: AuthRequest, res: Response) => {
+  if (!req.file?.size) return res.status(400).json({ message: 'No audio file uploaded.' });
+  if (!speechConfigured()) {
+    return res.status(503).json({ message: 'Set GROQ_API_KEY or OPENAI_API_KEY in server/.env and restart the server for transcription.' });
+  }
+  const language = req.body.language || 'auto';
+  if (!['auto', 'en', 'hi'].includes(language)) return res.status(400).json({ message: 'Unsupported speech language.' });
   try {
-    if (!req.file) {
-      return res.status(400).json({ success: false, message: 'No audio file uploaded' });
-    }
-
-    // Guard: if neither API key is set, return 503
-    if (!process.env.OPENAI_API_KEY && !process.env.GROQ_API_KEY) {
-      return res.status(503).json({
-        success: false,
-        message: 'Transcription unavailable: OPENAI_API_KEY or GROQ_API_KEY is not configured on the server.'
-      });
-    }
-
-    console.log(`[TRANSCRIBE] Received audio chunk: ${req.file.size} bytes, type: ${req.file.mimetype}, user: ${req.user?.id || 'guest'}`);
-
-    const transcription = await OpenAIService.transcribeAudio(req.file.buffer, req.file.originalname);
-
-    console.log(`[TRANSCRIBE] Whisper result: "${transcription.slice(0, 80)}..."`);
-    return res.json({ success: true, text: transcription });
+    const text = await OpenAIService.transcribeAudio(req.file.buffer, req.file.originalname, language);
+    res.json({ success: true, text });
   } catch (error: any) {
-    console.error('[TRANSCRIBE] Error:', error.status || 500, error.message || error);
-    const statusCode = error.status || (error.message?.includes('429') || error.message?.includes('quota') ? 429 : 500);
-    return res.status(statusCode).json({
-      success: false,
-      message: error.message || 'Server error transcribing audio'
-    });
+    const status = error?.status;
+    const message = status === 429 ? 'Transcription rate limit reached. Wait a moment and try again.'
+      : status === 401 || status === 403 ? 'The speech provider rejected its API key. Check the server configuration.'
+      : 'The speech provider could not transcribe this audio. Check the connection and retry.';
+    res.status(status === 429 ? 429 : 502).json({ message });
   }
 });
 

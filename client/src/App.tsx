@@ -10,7 +10,6 @@ import Dashboard from './pages/Dashboard';
 import AssistantOverlay from './pages/AssistantOverlay';
 import Subscription from './pages/Subscription';
 import Settings from './pages/Settings';
-import CandidateScreenShare from './pages/CandidateScreenShare';
 import ScreenShareViewer from './pages/ScreenShareViewer';
 
 import AdminLayout from './pages/admin/AdminLayout';
@@ -109,7 +108,7 @@ export default function App() {
         />
         <Route
           path="/screen-share"
-          element={<Navigate to="/dashboard" replace />}
+          element={<Navigate to="/assistant?share=1" replace />}
         />
         <Route
           path="/screen-share/view"

@@ -1,8 +1,5 @@
 import OpenAI from 'openai';
 import { PromptConfig } from '../models';
-import fs from 'fs';
-import path from 'path';
-import os from 'os';
 import dns from 'dns';
 
 // Ensure IPv4 first on Windows to avoid IPv6 socket timeout/delays
@@ -80,7 +77,7 @@ function getAllTextProviderConfigs(): ProviderConfig[] {
         apiKey: geminiKey,
         baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai/'
       }),
-      models: ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-flash-latest']
+      models: [process.env.GEMINI_MODEL || 'gemini-flash-latest']
     });
   }
 
@@ -125,7 +122,7 @@ async function createChatCompletionWithFallback(
   ai: AIClientConfig,
   payload: any,
   fallbackModels: string[] = GROQ_TEXT_FALLBACKS,
-  attemptLogs?: any[]
+  onlyTheseModels = false
 ) {
   let modelsToTry: string[];
   const isGroq = ai.client.baseURL?.includes('groq.com');
@@ -160,30 +157,16 @@ async function createChatCompletionWithFallback(
         }
       }
       console.log(`[AI-Fallback] ✅ Success with model: ${modelName}`);
-      if (attemptLogs) {
-        attemptLogs.push({
-          model: modelName,
-          status: 'success',
-          rawOutput: res.choices[0]?.message?.content
-        });
-      }
       return res;
     } catch (err: any) {
       lastError = err;
       const status = err?.status || err?.statusCode || 'unknown';
       const msg = err?.message || String(err);
       console.warn(`[AI-Fallback] ❌ Model "${modelName}" failed (status: ${status}, message: ${msg}). Falling back to next model...`);
-      if (attemptLogs) {
-        attemptLogs.push({
-          model: modelName,
-          status: 'failed',
-          statusCode: status,
-          errorMessage: msg,
-          errorBody: err?.error || err?.response?.data || null
-        });
-      }
     }
   }
+
+  if (onlyTheseModels) throw lastError;
 
   // 2. Cross-provider fallback: If primary provider completely failed, attempt remaining configured providers (OpenAI -> Gemini -> Groq)
   const allProviders = getAllTextProviderConfigs();
@@ -208,25 +191,11 @@ async function createChatCompletionWithFallback(
         }
 
         console.log(`[AI-Fallback] ✅ Success with fallback provider "${altProvider.provider}", model: ${modelName}`);
-        if (attemptLogs) {
-          attemptLogs.push({
-            model: `${altProvider.provider}:${modelName}`,
-            status: 'success',
-            rawOutput: res.choices[0]?.message?.content
-          });
-        }
         return res;
       } catch (err: any) {
         lastError = err;
         const status = err?.status || err?.statusCode || 'unknown';
         console.warn(`[AI-Fallback] ❌ Fallback model "${modelName}" on "${altProvider.provider}" failed (status: ${status}): ${err?.message || err}`);
-        if (attemptLogs) {
-          attemptLogs.push({
-            model: `${altProvider.provider}:${modelName}`,
-            status: 'failed',
-            errorMessage: err?.message || String(err)
-          });
-        }
       }
     }
   }
@@ -340,7 +309,7 @@ function getVisionClientOptions(): VisionClientOption[] {
         apiKey: geminiKey,
         baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai/'
       }),
-      models: ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-flash-latest']
+      models: [process.env.GEMINI_MODEL || 'gemini-flash-latest']
     });
   }
 
@@ -358,7 +327,7 @@ function getVisionClientOptions(): VisionClientOption[] {
     options.push({
       provider: 'groq',
       client: new OpenAI({ apiKey: groqKey, baseURL: 'https://api.groq.com/openai/v1' }),
-      models: ['llama-3.2-11b-vision-preview', 'llama-3.2-90b-vision-preview']
+      models: [process.env.GROQ_VISION_MODEL || 'qwen/qwen3.8-27b']
     });
   }
 
@@ -531,42 +500,14 @@ Evaluate the user response against the STAR method for behavioral answers. Highl
     }
   }
 
+  static assistantModels() {
+    return getAllTextProviderConfigs().map(config => config.models[0]);
+  }
+
   static async analyzeScreen(base64Image: string, resumeText: string, userInstruction?: string) {
     const visionOptions = getVisionClientOptions();
-    if (visionOptions.length === 0) {
-      console.warn('[AI-Vision] No valid OPENAI_API_KEY or GROQ_API_KEY found, returning fallback coaching hint.');
-      return {
-        questionDetected: "Screen Captured",
-        hint: "Screen captured. For personalized interview answers, configure OPENAI_API_KEY (recommended: gpt-4o) or GROQ_API_KEY in server/.env.",
-        codeSnippet: ""
-      };
-    }
-
-    const cleanBase64 = base64Image.replace(/^data:image\/\w+;base64,/, '').trim();
-    const imageByteLength = Math.round((cleanBase64.length * 3) / 4);
-    console.log(`[AI-Vision] Analyzing screen capture: ${cleanBase64.length} base64 chars (~${imageByteLength} bytes). Instruction: "${userInstruction || 'none'}"`);
-
-    // Save screenshot to disk on every capture attempt for debugging/verification
-    let savedImagePath = '';
-    try {
-      const buffer = Buffer.from(cleanBase64, 'base64');
-      const filename = `capture-debug-${Date.now()}.png`;
-      savedImagePath = path.join(os.tmpdir(), filename);
-      fs.writeFileSync(savedImagePath, buffer);
-      console.log(`[AI-Vision] 💾 Saved capture image (${buffer.length} bytes) to disk: ${savedImagePath}`);
-    } catch (saveErr: any) {
-      console.warn('[AI-Vision] Failed to save debug image to disk:', saveErr?.message);
-    }
-
-    if (!cleanBase64 || imageByteLength < 1000) {
-      console.warn('[AI-Vision] ⚠️ Screenshot payload is empty or too small, skipping vision request.');
-      return {
-        questionDetected: "Screen Unclear",
-        hint: "The captured screenshot was empty or unreadable. Please ensure your window is visible and press Capture again.",
-        codeSnippet: "",
-        _savedDebugImage: savedImagePath
-      };
-    }
+    if (!visionOptions.length) throw new Error('Vision unavailable');
+    const cleanBase64 = base64Image.replace(/^data:image\/png;base64,/, '').trim();
 
     const instructionPrompt = userInstruction && userInstruction.trim().length > 0
       ? `USER TYPED INSTRUCTION: "${userInstruction.trim()}"`
@@ -610,14 +551,7 @@ Output strictly valid JSON matching this schema:
   "codeSnippet": "Complete working solution code for the VISIBLE problem, or empty string if not a coding problem"
 }`;
 
-    console.log(`[SERVER-VISION-AI-PAYLOAD] 🚀 Dispatching high-accuracy vision analysis. Providers available: ${visionOptions.map(o => o.provider).join(', ')}`);
-
-    let lastError: any;
-    const attemptLogs: any[] = [];
-
-    // Cross-provider fallback: try OpenAI first, fallback to Gemini, then Groq
     for (const option of visionOptions) {
-      console.log(`[AI-Vision] Attempting vision provider "${option.provider}" with models: ${option.models.join(', ')}`);
       try {
         const dummyConfig: AIClientConfig = {
           client: option.client,
@@ -658,96 +592,38 @@ Output strictly valid JSON matching this schema:
             max_tokens: 4096
           },
           option.models,
-          attemptLogs
+          true
         );
 
         const content = response.choices[0]?.message?.content || '{}';
-        console.log(`[AI-Vision] 📄 RAW MODEL RESPONSE from provider "${option.provider}":\n`, content);
-
-        let parsed: any;
-        try {
-          let cleanContent = content.trim();
-          if (cleanContent.startsWith('```')) {
-            cleanContent = cleanContent.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
-          }
-          parsed = JSON.parse(cleanContent);
-        } catch (jsonErr: any) {
-          console.warn(`[AI-Vision] Direct JSON.parse failed (${jsonErr.message}), attempting regex extraction from raw output.`);
-          const jsonMatch = content.match(/\{[\s\S]*\}/);
-          if (jsonMatch) {
-            parsed = JSON.parse(jsonMatch[0]);
-          } else {
-            throw new Error(`Vision model response was not valid JSON (${jsonErr.message}). Raw model output: ${content.slice(0, 300)}`);
-          }
-        }
-
-        console.log(`[AI-Vision] ✅ Vision analysis successful using provider "${option.provider}". Detected: "${parsed.questionDetected}"`);
+        const parsed = JSON.parse(content.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+        if (typeof parsed.hint !== 'string' || !parsed.hint.trim()) continue;
         return {
-          ...parsed,
-          _rawModelResponse: content,
-          _savedDebugImage: savedImagePath,
-          _debug: {
-            provider: option.provider,
-            attemptLogs
-          }
+          questionDetected: typeof parsed.questionDetected === 'string' ? parsed.questionDetected : '',
+          hint: parsed.hint,
+          codeSnippet: typeof parsed.codeSnippet === 'string' ? parsed.codeSnippet : ''
         };
-      } catch (err: any) {
-        lastError = err;
-        attemptLogs.push({
-          provider: option.provider,
-          error: err?.message || String(err)
-        });
-        console.warn(`[AI-Vision] Provider "${option.provider}" failed:`, err?.message || err);
+      } catch {
+        console.warn('[AI-Vision] No usable answer from', option.provider);
       }
     }
-
-    console.warn('[OpenAIService.analyzeScreen] All vision providers failed, returning graceful fallback:', lastError?.message || lastError);
-    return {
-      questionDetected: "Screen Analysis Unavailable",
-      hint: "Could not read the screen content clearly with the Vision AI model. Please make sure your problem window is fully visible on screen and try capturing again.",
-      codeSnippet: "",
-      _savedDebugImage: savedImagePath,
-      _rawError: lastError?.message || String(lastError),
-      _debug: {
-        attemptLogs,
-        lastError: lastError?.message || String(lastError)
-      }
-    };
+    throw new Error('Vision unavailable');
   }
 
-  static async answerAssistantQuery(question: string, resumeText: string) {
-    console.log(`[AI-ASK] Received question: "${question.slice(0, 100)}${question.length > 100 ? '...' : ''}"`);
-    const ai = getOpenAIClient();
-
-    if (!ai) {
-      throw new Error('AI Service Unavailable: No valid OPENAI_API_KEY, GEMINI_API_KEY, or GROQ_API_KEY configured in server/.env.');
-    }
-
+  static async answerAssistantQuery(question: string, resumeText: string, model?: string) {
+    const providers = getAllTextProviderConfigs();
+    const selected = model ? providers.find(p => p.models[0] === model) : providers[0];
+    if (!selected) throw new Error('Model unavailable');
+    const ai = { client: selected.client, model: selected.models[0], visionModel: selected.models[0] };
     try {
       const response = await createChatCompletionWithFallback(ai, {
         messages: [
           {
             role: 'system',
-            content: `You are a Senior Principal Software Engineer aiding a candidate in a live technical interview.
-Provide a DIRECT, COMPLETE, and SPECIFIC technical solution.
-
-STRICT LANGUAGE & CODE RULES:
-1. DETECT REQUESTED LANGUAGE:
-   - Identify the exact language requested in the question (e.g., Python, Java, SQL, C++, JavaScript, TypeScript, Go, Rust).
-   - If the user asks for Python (e.g. "Second largest element in python code"), YOU MUST OUTPUT CODE STICKING 100% STRICTLY TO PYTHON in the "code" field! Do NOT output Java or C++ when Python is requested!
-   - If the user asks for Java, output Java. If SQL, output SQL. If C++, output C++.
-
-2. COMPLETE WORKING CODE:
-   - In the "code" field, provide the FULL, COMPLETE, WORKING solution. Never output dummy placeholders or generic empty comments like "// Solution implementation"!
-
-3. TECHNICAL EXPLANATION:
-   - In the "text" field, explain the algorithm logic, key edge cases, Time Complexity O(...), and Space Complexity O(...).
-
-Output strictly as JSON:
-{
-  "text": "Direct technical explanation with time/space complexity...",
-  "code": "Full working code in exact requested language"
-}`
+            content: `Coach the user through a practice interview. Follow their requested language, tone, role and response length.
+For behavioural questions give a natural first-person answer based only on the supplied background. Never invent experience.
+For coding questions use the requested programming language, include complete working code and explain complexity and key edge cases.
+Return JSON with "text" for the answer and "code" for code only (an empty string for non-coding questions).`
           },
           {
             role: 'user',
@@ -755,81 +631,41 @@ Output strictly as JSON:
           }
         ],
         response_format: { type: 'json_object' }
-      }, GROQ_TEXT_FALLBACKS);
+      }, model ? [model] : selected.models, !!model);
 
       const parsed = JSON.parse(response.choices[0].message.content || '{}');
-      return { ...parsed, isMock: false };
+      if (typeof parsed.text !== 'string' || !parsed.text.trim()) throw new Error('Empty answer');
+      return { text: parsed.text, code: typeof parsed.code === 'string' ? parsed.code : '' };
     } catch (err: any) {
       console.error('[OpenAIService.answerAssistantQuery] Live AI generation error:', err?.message || err);
       throw err;
     }
   }
 
-  static async transcribeAudio(audioBuffer: Buffer, filename: string): Promise<string> {
-    const openaiKey = process.env.OPENAI_API_KEY || '';
-    const groqKey = process.env.GROQ_API_KEY || '';
-
-    if (!openaiKey && !groqKey) {
-      throw new Error('OPENAI_API_KEY or GROQ_API_KEY is not set. Please add a valid API key to server/.env.');
-    }
-
-    // 1. Try Groq API if GROQ_API_KEY is provided
-    if (groqKey) {
+  static async transcribeAudio(audioBuffer: Buffer, filename: string, language = 'auto'): Promise<string> {
+    const groqKey = (process.env.GROQ_API_KEY || process.env.GROK_API_KEY)?.trim();
+    const openaiKey = process.env.OPENAI_API_KEY?.trim();
+    const providers = [
+      { apiKey: groqKey, baseURL: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3-turbo' },
+      { apiKey: openaiKey, baseURL: undefined, model: 'whisper-1' },
+    ];
+    let failure: unknown = new Error('No speech provider configured');
+    for (const { apiKey, baseURL, model } of providers) {
+      if (!apiKey) continue;
       try {
-        const groq = new OpenAI({
-          apiKey: groqKey,
-          baseURL: 'https://api.groq.com/openai/v1',
+        const client = new OpenAI({ apiKey, baseURL, timeout: 15000, maxRetries: 0 });
+        const result = await client.audio.transcriptions.create({
+          file: await OpenAI.toFile(audioBuffer, filename),
+          model,
+          ...(language === 'auto' ? {} : { language }),
+          temperature: 0,
         });
-        const file = await OpenAI.toFile(audioBuffer, filename);
-        const response = await groq.audio.transcriptions.create({
-          file: file,
-          model: 'whisper-large-v3',
-          language: 'en',
-          temperature: 0.0,
-          prompt: 'Technical software engineering interview speech in English.',
-        });
-        if (response.text) return response.text;
-      } catch (groqErr: any) {
-        console.warn('[Whisper-Groq] Groq transcription error:', groqErr.message || groqErr);
-        if (!openaiKey) throw groqErr;
+        return result.text.trim();
+      } catch (error) {
+        failure = error;
       }
     }
-
-    // 2. Try OpenAI API
-    if (openaiKey) {
-      const openai = new OpenAI({ apiKey: openaiKey });
-      try {
-        const file = await OpenAI.toFile(audioBuffer, filename);
-        const response = await openai.audio.transcriptions.create({
-          file: file,
-          model: 'whisper-1',
-          language: 'en',
-          temperature: 0.0,
-          prompt: 'Technical software engineering interview speech in English.',
-        });
-        return response.text;
-      } catch (err: any) {
-        console.error('[Whisper-OpenAI] Transcription failed:', err.status, err.message || err);
-
-        // Format clean actionable errors
-        if (err.status === 429 || err.code === 'insufficient_quota' || (err.message && err.message.includes('quota'))) {
-          const quotaErr = new Error('OpenAI API quota exceeded (429). Please add credits at platform.openai.com/account/billing or add a free GROQ_API_KEY to server/.env.');
-          (quotaErr as any).status = 429;
-          throw quotaErr;
-        }
-
-        if (err.status === 401 || (err.message && err.message.includes('invalid_api_key'))) {
-          const authErr = new Error('Invalid OpenAI API key. Please verify OPENAI_API_KEY in server/.env.');
-          (authErr as any).status = 401;
-          throw authErr;
-        }
-
-        throw err;
-      }
-    }
-
-    throw new Error('No working Speech-to-Text API configured.');
+    throw failure;
   }
 }
 export { DEFAULT_PROMPTS };
-

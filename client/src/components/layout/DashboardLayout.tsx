@@ -55,6 +55,8 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
 
   const navItems = [
     { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard },
+    { name: 'AI Assistant', path: '/assistant', icon: Mic },
+    { name: 'Share Screen', path: '/screen-share', icon: Monitor },
     { name: 'Watch Stream', path: '/screen-share/view', icon: Tv },
     { name: 'Subscription', path: '/subscription', icon: CreditCard },
   ];
