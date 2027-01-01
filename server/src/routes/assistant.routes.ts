@@ -80,8 +80,13 @@ router.post('/transcribe', optionalAuthMiddleware, upload.single('audio'), async
   if (!req.file?.size) return res.status(400).json({ message: 'No audio file uploaded.' });
   const language = req.body.language || 'auto';
   if (!['auto', 'en', 'hi'].includes(language)) return res.status(400).json({ message: 'Unsupported speech language.' });
+  const { terms = '', accuracy = 'standard' } = req.body;
+  if (typeof terms !== 'string' || terms.length > 160 || !['standard', 'high'].includes(accuracy)) {
+    return res.status(400).json({ message: 'Check speech settings. Use at most 160 characters for technical terms.' });
+  }
   try {
-    const text = await OpenAIService.transcribeAudio(req.file.buffer, req.file.originalname, language);
+    const text = await OpenAIService.transcribeAudio(req.file.buffer, req.file.originalname, language,
+      { terms, highAccuracy: accuracy === 'high' });
     res.json({ success: true, text });
   } catch (error) { reportFailure(res, error); }
 });

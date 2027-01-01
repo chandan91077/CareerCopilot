@@ -125,3 +125,31 @@ test('missing length respects older clients and invalid lengths never reach a pr
   }
   assert.equal(calls.length, 1);
 });
+
+test('speech sends vocabulary and explicit language, using full Groq Whisper only on request', async t => {
+  prepare(t, ['GROQ']);
+  const { Transcriptions } = require('openai/resources/audio/transcriptions');
+  const sent = [];
+  t.mock.method(Transcriptions.prototype, 'create', async options => {
+    sent.push(options);
+    return { text: 'An unrelated phrase.' };
+  });
+  assert.equal(assistantOptions().groqSpeech, true);
+  const file = Buffer.from('RIFFtest');
+  const text = await OpenAIService.transcribeAudio(file, 'speech.wav', 'en',
+    { terms: 'OOPs, SQL, Node.js', highAccuracy: true });
+  assert.equal(text, 'An unrelated phrase.');
+  assert.equal(sent[0].model, 'whisper-large-v3');
+  assert.equal(sent[0].prompt, 'OOPs, SQL, Node.js');
+  assert.equal(sent[0].language, 'en');
+  await OpenAIService.transcribeAudio(file, 'speech.wav');
+  assert.equal(sent[1].model, 'whisper-large-v3-turbo');
+  assert.ok(!('language' in sent[1]) && !('prompt' in sent[1]));
+});
+
+test('a Bash-only response retains its fence so the client can separate code', async t => {
+  prepare(t, ['OPENAI']);
+  const content = '```bash\nnpm test\n```';
+  OpenAI.prototype.post.mock.mockImplementation(async () => ({ choices: [{ message: { content } }] }));
+  assert.equal((await OpenAIService.answerAssistantQuery('Show command', '')).text, content);
+});

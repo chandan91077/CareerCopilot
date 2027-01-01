@@ -1,6 +1,6 @@
 // A Chromium error page can fire ready-to-show. Only enable mouse input once
 // the trusted main frame has actually mounted the login screen or assistant.
-function watchOverlay(win, origin, { onReady, onError, timeoutMs = 30000 }) {
+function watchOverlay(win, origin, { onReady, onError, onQuit, timeoutMs = 30000 }) {
   const contents = win.webContents;
   let timeout;
   let ready = false;
@@ -39,9 +39,14 @@ function watchOverlay(win, origin, { onReady, onError, timeoutMs = 30000 }) {
     if (mainFrame && code !== -3) fail(reason || 'Page load failed (' + code + ')');
   });
   contents.on('render-process-gone', waitForUI);
+  function fromApp(frame) {
+    return !failed && !win.isDestroyed() && frame && frame === contents.mainFrame && frame.url.startsWith(origin + '/');
+  }
+  contents.ipc.on('request-quit', ({ senderFrame }) => {
+    if (ready && fromApp(senderFrame)) onQuit();
+  });
   contents.ipc.on('overlay-rendered', ({ senderFrame }, mounted) => {
-    if (failed || win.isDestroyed() || !senderFrame || senderFrame !== contents.mainFrame ||
-        !senderFrame.url.startsWith(origin + '/')) return;
+    if (!fromApp(senderFrame)) return;
     if (!mounted) return waitForUI();
     if (ready) return;
     clearTimeout(timeout);

@@ -1,4 +1,4 @@
-import { assistantCompletion, assistantOptions, transcribeSpeech } from './assistantProviders';
+import { assistantCompletion, assistantOptions, SpeechOptions, transcribeSpeech } from './assistantProviders';
 import OpenAI from 'openai';
 import { PromptConfig } from '../models';
 import dns from 'dns';
@@ -495,8 +495,8 @@ Return JSON with "text" for the spoken answer and "code" for code only (an empty
     return { text: parsed.text, code: typeof parsed.code === 'string' ? parsed.code : '' };
   }
 
-  static async transcribeAudio(audioBuffer: Buffer, filename: string, language = 'auto') {
-    return transcribeSpeech(audioBuffer, filename, language);
+  static async transcribeAudio(audioBuffer: Buffer, filename: string, language = 'auto', settings?: SpeechOptions) {
+    return transcribeSpeech(audioBuffer, filename, language, settings);
   }
 }
 export { DEFAULT_PROMPTS };

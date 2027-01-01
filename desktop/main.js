@@ -383,6 +383,7 @@ function createWindow() {
   });
   const win = mainWindow;
   const loadAssistant = watchOverlay(win, origin, {
+    onQuit: confirmQuit,
     onReady() {
       writeLifecycleLog('INFO', '[WINDOW] Interface rendered');
       if (!isManuallyHidden && !isQuitting) win.show();
@@ -566,6 +567,26 @@ function registerShortcuts() {
 }
 
 // ─── App bootstrap ────────────────────────────────────────────────
+function confirmQuit() {
+  if (isQuitting) return;
+  const options = {
+    type: 'question',
+    buttons: ['Cancel', 'Quit CareerCopilot'],
+    defaultId: 0,
+    cancelId: 0,
+    title: 'CareerCopilot',
+    message: 'Quit CareerCopilot?',
+    detail: 'Listening and screen sharing will stop. This session’s answers will be cleared.',
+  };
+  const choice = mainWindow && !mainWindow.isDestroyed()
+    ? dialog.showMessageBoxSync(mainWindow, options)
+    : dialog.showMessageBoxSync(options);
+  if (choice === 1) {
+    isQuitting = true;
+    app.quit();
+  }
+}
+
 app.whenReady().then(() => {
   // ✅ Setup permissions FIRST before any window or server is created
   setupPermissions(session.defaultSession, desktopCapturer, () => mainWindow, appOrigin, process.platform);
@@ -595,21 +616,7 @@ app.whenReady().then(() => {
         },
         {
           label: 'Quit CareerCopilot',
-          click: () => {
-            const choice = dialog.showMessageBoxSync(mainWindow || null, {
-              type: 'question',
-              buttons: ['Cancel', 'Quit CareerCopilot'],
-              defaultId: 0,
-              cancelId: 0,
-              title: 'CareerCopilot',
-              message: 'Are you sure you want to quit CareerCopilot?',
-              detail: 'The interview assistant will stop running.'
-            });
-            if (choice === 1) {
-              isQuitting = true;
-              app.quit();
-            }
-          }
+          click: confirmQuit
         }
       ]);
       tray.setToolTip('CareerCopilot Interview Assistant Active');

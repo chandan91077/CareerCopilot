@@ -6,6 +6,7 @@ type Provider = keyof typeof providerNames;
 export interface AssistantOptions {
   models: string[];
   speech: boolean;
+  groqSpeech?: boolean;
   providers?: { id: Provider; model: string; visionModel: string }[];
   imageFormats?: string[];
 }

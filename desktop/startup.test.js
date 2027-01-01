@@ -22,7 +22,9 @@ function harness(t, timeoutMs = 10000) {
     async loadURL(url) { assert.equal(url, contents.mainFrame.url); },
   });
   t.after(() => win.emit('closed'));
+  const onQuit = t.mock.fn();
   const load = watchOverlay(win, origin, {
+    onQuit,
     onReady: () => win.show(),
     onError: reason => errors.push(reason),
     timeoutMs,
@@ -34,8 +36,23 @@ function harness(t, timeoutMs = 10000) {
     assert.equal(win.visible, visible);
     assert.equal(win.ignored, !visible);
   }
-  return { win, contents, load, errors, render, check };
+  return { win, contents, load, errors, render, check, onQuit };
 }
+
+test('only a mounted local overlay can request the quit dialog', async t => {
+  const { contents, load, render, onQuit } = harness(t);
+  const quit = (senderFrame = contents.mainFrame) => contents.ipc.emit('request-quit', { senderFrame });
+  await load();
+  quit();
+  render();
+  quit({ url: origin + '/assistant' });
+  contents.mainFrame.url = origin + '0/assistant';
+  quit();
+  assert.equal(onQuit.mock.callCount(), 0);
+  contents.mainFrame.url = origin + '/assistant';
+  quit();
+  assert.equal(onQuit.mock.callCount(), 1);
+});
 
 test('connection refused cannot leave an invisible window capturing clicks', async t => {
   const { win, contents, load, errors, render, check } = harness(t);

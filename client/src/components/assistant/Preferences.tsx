@@ -19,6 +19,7 @@ export interface Preferences extends SoundOptions {
 
 export const defaults: Preferences = {
   source: 'mic', device: '', gain: 100, pauseMs: 1000, language: 'auto',
+  accurateSpeech: false, speechTerms: 'OOPs, OOP, Java, Python, SQL, DBMS, Node.js, API',
   persona: 'Job interview', instructions: '', useResume: true,
   theme: 'graphite', opacity: 96, font: 15,
   answerLength: 'short', tone: 'Professional', autoAnswer: true, vision: 'Explain the question',
@@ -45,9 +46,10 @@ interface Props {
   patch: (values: Partial<Preferences>) => void;
   voice: ReturnType<typeof useVoice>;
   resume: string;
+  groqSpeech: boolean;
 }
 
-export function PreferencesPanel({ tab, selectTab, settings: s, patch, voice, resume }: Props) {
+export function PreferencesPanel({ tab, selectTab, settings: s, patch, voice, resume, groqSpeech }: Props) {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   useEffect(() => {
     if (tab !== 'Sound' || !navigator.mediaDevices?.enumerateDevices) return;
@@ -92,7 +94,7 @@ export function PreferencesPanel({ tab, selectTab, settings: s, patch, voice, re
           }) : <p className="cc-hint">Windows captures speaker output. In a browser, choose a tab or screen and enable audio.</p>}
         </div>
         <div className="cc-row cc-test">
-          <button className="cc-soft" onClick={() => voice.state === 'paused' ? voice.start(true) : voice.stop()}>
+          <button className="cc-soft" onClick={() => voice.state === 'paused' ? voice.start(true) : voice.pause()}>
             <AudioLines/>{voice.state === 'paused' ? 'Test input' : voice.state === 'testing' ? 'Stop test' : 'Pause'}
           </button>
           <meter aria-label="Input level" min={0} max={100} value={voice.level}/>
@@ -132,13 +134,24 @@ export function PreferencesPanel({ tab, selectTab, settings: s, patch, voice, re
         {choice('theme', 'Theme', { graphite: 'Graphite', black: 'Pure black', midnight: 'Midnight blue' })}
       </>}
       {tab === 'Speech' && <>
-        {choice('language', 'Recognition and answer language', languages)}
+        <div className="cc-two">
+          {choice('language', 'Recognition and answer language', languages)}
+          <p className="cc-hint">Choose English for short English questions. Use Auto-detect when switching languages.</p>
+        </div>
+        <label>Technical terms for this session
+          <input type="text" maxLength={160} placeholder="Names and acronyms, separated by commas"
+            value={s.speechTerms} onChange={e => patch({ speechTerms: e.target.value })}/>
+        </label>
+        {groqSpeech && <label className="cc-check"><input type="checkbox" checked={s.accurateSpeech}
+          onChange={e => patch({ accurateSpeech: e.target.checked })}/>
+          Higher accuracy on Groq · full Whisper V3 (may cost more)</label>}
+        <label className="cc-check"><input type="checkbox" checked={s.autoAnswer} onChange={e => patch({ autoAnswer: e.target.checked })}/>
+          Answer spoken questions automatically</label>
+        {!s.autoAnswer && <p className="cc-hint">Review the transcript in the question box, edit it and press Send. Additional questions stay in Transcript.</p>}
         <div className="cc-two">
           {choice('tone', 'Tone', ['Professional', 'Conversational', 'Technical'])}
           {choice('answerLength', 'Answer length', answerLengths)}
         </div>
-        <label className="cc-check"><input type="checkbox" checked={s.autoAnswer} onChange={e => patch({ autoAnswer: e.target.checked })}/>
-          Answer spoken questions automatically</label>
       </>}
       {tab === 'Vision' && <>
         {choice('vision', 'Default screenshot instruction', ['Explain the question', 'Give me a hint', 'Review my code', 'Solve step by step'])}

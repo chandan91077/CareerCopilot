@@ -15,6 +15,8 @@ export function useVoice(options: SoundOptions, onSpeech: (text: string, source:
   const session = useRef<ReturnType<typeof captureVoice>>();
   const speech = useRef(onSpeech);
   speech.current = onSpeech;
+  const recognition = useRef(options);
+  recognition.current = options;
 
   const stop = useCallback(() => {
     session.current?.stop();
@@ -24,6 +26,14 @@ export function useVoice(options: SoundOptions, onSpeech: (text: string, source:
     setBusy(false);
     setState('paused');
   }, []);
+
+  function pause() {
+    if (state !== 'live') return stop();
+    session.current?.finish();
+    setLevel(0);
+    setWarning('');
+    setState('paused');
+  }
 
   useEffect(() => {
     window.addEventListener('pagehide', stop);
@@ -68,6 +78,8 @@ export function useVoice(options: SoundOptions, onSpeech: (text: string, source:
       const body = new FormData();
       body.append('audio', file, 'speech.wav');
       body.append('language', selected.language);
+      body.append('terms', recognition.current.speechTerms);
+      if (recognition.current.accurateSpeech) body.append('accuracy', 'high');
       try {
         const { data } = await api.post('/assistant/transcribe', body, {
           headers: { 'Content-Type': 'multipart/form-data' }, signal, timeout: 36000,
@@ -80,5 +92,5 @@ export function useVoice(options: SoundOptions, onSpeech: (text: string, source:
     });
   }
 
-  return { state, level, busy, seconds, error, warning, clearError: () => { setError(''); setWarning(''); }, start, stop };
+  return { state, level, busy, seconds, error, warning, clearError: () => { setError(''); setWarning(''); }, start, pause, stop };
 }

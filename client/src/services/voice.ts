@@ -10,6 +10,8 @@ export interface SoundOptions {
   gain: number;
   pauseMs: number;
   language: string;
+  accurateSpeech: boolean;
+  speechTerms: string;
 }
 
 interface VoiceEvents {
@@ -21,7 +23,7 @@ interface VoiceEvents {
   warning: (message: string) => void;
 }
 
-export function encodeWave(samples: Float32Array, rate: number) {
+export function encodeWave(samples: Float32Array, rate: number, normalize = false) {
   const buffer = new ArrayBuffer(44 + samples.length * 2);
   const view = new DataView(buffer);
   const tag = (offset: number, value: string) =>
@@ -38,8 +40,12 @@ export function encodeWave(samples: Float32Array, rate: number) {
   view.setUint16(34, 16, true);
   tag(36, 'data');
   view.setUint32(40, buffer.byteLength - 44, true);
+  let peak = 0;
+  if (normalize) for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+  // Use one bounded gain for the whole phrase to avoid clipping or pumping.
+  const gain = peak > 0 ? Math.min(6, 0.9 / peak) : 1;
   samples.forEach((sample, i) => {
-    view.setInt16(44 + i * 2, Math.round(Math.max(-1, Math.min(1, sample)) * 32767), true);
+    view.setInt16(44 + i * 2, Math.round(Math.max(-1, Math.min(1, sample * gain)) * 32767), true);
   });
   return new Blob([buffer], { type: 'audio/wav' });
 }
@@ -55,12 +61,14 @@ export function captureVoice(options: SoundOptions, events: VoiceEvents,
   const inputs: MediaStreamAudioSourceNode[] = [];
   let silenceTimer: number | undefined;
   let signalSeen = false;
-  const threshold = options.source === 'mic' ? 0.006 : 0.0015;
+  const threshold = options.source === 'mic' ? 0.0035 : 0.0015;
+  let partial: Float32Array | undefined;
+  let finishTimer: number | undefined;
   let pending = 0;
   let queue = Promise.resolve();
 
-  function stop() {
-    controller.abort();
+  function release() {
+    window.clearTimeout(finishTimer);
     window.clearTimeout(silenceTimer);
     inputs.forEach(node => node.disconnect());
     volume?.disconnect();
@@ -71,6 +79,26 @@ export function captureVoice(options: SoundOptions, events: VoiceEvents,
     }
     tracks.forEach(track => track.stop());
     void context?.close().catch(() => {});
+    context = undefined;
+    processor = undefined;
+    inputs.length = tracks.length = 0;
+    volume = undefined;
+  }
+
+  function stop() {
+    controller.abort();
+    partial = undefined;
+    release();
+  }
+
+  // Pause ends capture immediately but lets the last recorded words finish
+  // transcribing. Session changes, tests and navigation still cancel everything.
+  function finish() {
+    if (!processor || !transcribe) return stop();
+    window.clearTimeout(silenceTimer);
+    tracks.forEach(track => track.stop());
+    processor.port.postMessage('finish');
+    finishTimer = window.setTimeout(release, 1000);
   }
 
   function fail(message: string) {
@@ -79,8 +107,9 @@ export function captureVoice(options: SoundOptions, events: VoiceEvents,
     events.error(message);
   }
 
-  function onChunk({ data }: MessageEvent<{ level?: number; samples?: Float32Array; final?: boolean }>) {
+  function onChunk({ data }: MessageEvent<{ level?: number; samples?: Float32Array; final?: boolean; finished?: boolean }>) {
     if (signal.aborted) return;
+    if (data.finished) return release();
     if (data.level !== undefined) {
       if (!signalSeen && data.level >= threshold) {
         signalSeen = true;
@@ -89,17 +118,30 @@ export function captureVoice(options: SoundOptions, events: VoiceEvents,
       }
       return events.level(data.level);
     }
-    const samples = data.samples;
-    if (!samples || !transcribe) return;
+    if (!transcribe) return;
+    // Join consecutive worklet buffers before recognition, up to 30 seconds.
+    // Never insert a pause or ask the AI about half a 15-second question.
+    let samples = data.samples;
+    if (partial) {
+      const joined = new Float32Array(partial.length + (samples?.length || 0));
+      joined.set(partial);
+      if (samples) joined.set(samples, partial.length);
+      partial = undefined;
+      samples = joined;
+    } else if (!data.final) {
+      partial = samples;
+      return;
+    }
+    if (!samples?.length) return;
     if (pending >= 5) return fail('Transcription is falling behind. Check your connection and start again.');
     pending++;
     events.busy(true);
-    // Keep speech in order. A full 15-second segment also gets an answer if playback never goes silent.
+    const file = encodeWave(samples, context!.sampleRate, options.source !== 'system');
     queue = queue.then(async () => {
       if (signal.aborted) return;
-      const text = (await transcribe(encodeWave(samples, context!.sampleRate), signal)).trim();
+      const text = (await transcribe(file, signal)).trim();
       if (signal.aborted) return;
-      if (text && !/^(thanks? for watching|thank you|subtitles by .+|um|uh)[.! ]*$/i.test(text)) {
+      if (text) {
         events.warning('');
         events.transcript(text);
       } else {
@@ -122,7 +164,7 @@ export function captureVoice(options: SoundOptions, events: VoiceEvents,
       } else {
         media = await navigator.mediaDevices.getUserMedia({
           audio: {
-            echoCancellation: true, noiseSuppression: true,
+            channelCount: 1, autoGainControl: true, echoCancellation: true, noiseSuppression: true,
             ...(options.device ? { deviceId: { exact: options.device } } : {}),
           },
           video: false,
@@ -194,5 +236,5 @@ export function captureVoice(options: SoundOptions, events: VoiceEvents,
   }
 
   void start().catch(error => fail(error.message || 'Could not start audio.'));
-  return { stop, adjustGain: (value: number) => { if (volume) volume.gain.value = value / 100; } };
+  return { stop, finish, adjustGain: (value: number) => { if (volume) volume.gain.value = value / 100; } };
 }
