@@ -30,7 +30,8 @@ export type Tab = keyof typeof tabs;
 export function readSettings(): Preferences {
   try {
     const stored = JSON.parse(localStorage.getItem('cc:preferences:v1') || '{}');
-    if (stored.source && !(stored.source in sources)) return defaults;
+    if (stored.source && !Object.prototype.hasOwnProperty.call(sources, stored.source)) return defaults;
+    if (stored.opacity !== undefined && (!Number.isFinite(stored.opacity) || stored.opacity < 30 || stored.opacity > 100)) stored.opacity = defaults.opacity;
     return { ...defaults, ...stored, instructions: '' };
   } catch { return defaults; }
 }
@@ -95,7 +96,7 @@ export function PreferencesPanel({ tab, selectTab, settings: s, patch, voice, re
           <meter aria-label="Input level" min={0} max={100} value={voice.level}/>
           <span>{voice.level}%</span>
         </div>
-        <p className="cc-hint">Test locally without uploading audio. Speak or play sound and check the level. Changing the source pauses capture.</p>
+        <p className="cc-hint">Test locally without uploading audio. Speak or play sound and check the level. Switching sources while live restarts capture.</p>
         <div className="cc-two">
           {slider('gain', 'Input gain', 25, 200, 5, '%')}
           {slider('pauseMs', 'Speech pause', 500, 2500, 100, ' ms')}
@@ -111,7 +112,7 @@ export function PreferencesPanel({ tab, selectTab, settings: s, patch, voice, re
       </>}
       {tab === 'Style' && <>
         {choice('theme', 'Theme', { graphite: 'Graphite', black: 'Pure black', midnight: 'Midnight blue' })}
-        {slider('opacity', 'Panel opacity', 60, 100, 1, '%')}
+        {slider('opacity', 'Overlay opacity', 30, 100, 1, '%')}
         {slider('font', 'Answer size', 12, 23, 1, ' px')}
       </>}
       {tab === 'Speech' && <>

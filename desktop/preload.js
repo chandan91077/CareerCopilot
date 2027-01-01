@@ -1,5 +1,21 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// A navigation may succeed while the React bundle fails. Monitor only the
+// direct children of #root, so normal transcript updates do not trigger IPC.
+window.addEventListener('DOMContentLoaded', () => {
+  const root = document.getElementById('root');
+  if (!root) return;
+  let mounted = false;
+  function reportMount() {
+    const next = !!root.firstElementChild;
+    if (next === mounted) return;
+    mounted = next;
+    ipcRenderer.send('overlay-rendered', mounted);
+  }
+  new MutationObserver(reportMount).observe(root, { childList: true });
+  reportMount();
+}, { once: true });
+
 contextBridge.exposeInMainWorld('electronAPI', {
   platform: process.platform,
   // ── Screen capture events (from Ctrl+Enter shortcut or button) ──

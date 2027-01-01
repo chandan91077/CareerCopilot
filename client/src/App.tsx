@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate, useNavigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import DashboardLayout from './components/layout/DashboardLayout';
 
 import Landing from './pages/Landing';
@@ -27,47 +27,39 @@ const PrivateRoute = ({ children }: PrivateRouteProps) => {
   return token ? <>{children}</> : <Navigate to="/login" replace />;
 };
 
-const ElectronHandler = () => {
-  const navigate = useNavigate();
-  React.useEffect(() => {
-    const isElectron = !!(window as any).electronAPI;
-    if (isElectron) {
-      document.body.classList.add('electron-body');
+export default function App() {
+  const desktop = (window as any).electronAPI;
+  const [sessionReady, setSessionReady] = React.useState(!desktop);
 
-      const checkAuth = async () => {
-        let token = localStorage.getItem('token');
-        if (!token && (window as any).electronAPI?.getStoredAuth) {
-          try {
-            const stored = await (window as any).electronAPI.getStoredAuth();
-            if (stored && stored.token) {
-              localStorage.setItem('token', stored.token);
-              if (stored.refreshToken) localStorage.setItem('refreshToken', stored.refreshToken);
-              if (stored.user) localStorage.setItem('user', JSON.stringify(stored.user));
-              token = stored.token;
-            }
-          } catch (e) {
-            console.warn('[APP] Error retrieving stored auth from desktop:', e);
+  // Resolve the saved desktop session before PrivateRoute decides whether
+  // to redirect. A competing /login redirect can leave /assistant empty.
+  React.useEffect(() => {
+    if (!desktop) return;
+    document.body.classList.add('electron-body');
+    let cancelled = false;
+    async function restoreSession() {
+      try {
+        if (!localStorage.getItem('token')) {
+          const stored = await desktop.getStoredAuth?.();
+          if (!cancelled && stored?.token) {
+            localStorage.setItem('token', stored.token);
+            if (stored.refreshToken) localStorage.setItem('refreshToken', stored.refreshToken);
+            if (stored.user) localStorage.setItem('user', JSON.stringify(stored.user));
           }
         }
-
-        if (token) {
-          navigate('/assistant');
-        } else {
-          navigate('/login');
-        }
-      };
-
-      checkAuth();
+      } catch (error) {
+        console.warn('[APP] Could not restore desktop login', error);
+      } finally {
+        if (!cancelled) setSessionReady(true);
+      }
     }
-  }, [navigate]);
+    void restoreSession();
+    return () => { cancelled = true; };
+  }, [desktop]);
 
-  return null;
-};
-
-export default function App() {
+  if (!sessionReady) return null;
   return (
     <Router>
-      <ElectronHandler />
       <Routes>
         {/* Public Landing Page */}
         <Route path="/" element={<Landing />} />
@@ -80,7 +72,7 @@ export default function App() {
         {/* Private Dashboard Module Routes */}
         <Route
           path="/dashboard"
-          element={
+          element={desktop ? <Navigate to="/assistant" replace /> :
             <PrivateRoute>
               <DashboardLayout>
                 <Dashboard />

@@ -3,6 +3,8 @@
 class SpeechProcessor extends AudioWorkletProcessor {
   constructor({ processorOptions }) {
     super();
+    this.threshold = processorOptions.threshold ?? 0.006;
+    this.silence = new Float32Array(128);
     this.pause = sampleRate * processorOptions.pauseMs / 1000;
     this.frames = new Float32Array(15 * sampleRate);
     this.preRoll = new Float32Array(Math.round(sampleRate * 0.25));
@@ -15,8 +17,9 @@ class SpeechProcessor extends AudioWorkletProcessor {
   }
 
   process(inputs) {
-    const channel = inputs[0]?.[0];
-    if (!channel?.length) return true;
+    // Windows loopback can return no channels when playback stops. Count
+    // those blocks as silence to finish the final spoken question.
+    const channel = inputs[0]?.[0]?.length ? inputs[0][0] : this.silence;
 
     let energy = 0;
     for (const value of channel) energy += value * value;
@@ -28,7 +31,7 @@ class SpeechProcessor extends AudioWorkletProcessor {
       this.peak = this.meterSamples = 0;
     }
 
-    if (rms >= 0.006) {
+    if (rms >= this.threshold) {
       if (!this.written) {
         // Retain quiet consonants immediately before the voice crosses the threshold.
         this.frames.set(this.preRoll.subarray(this.position));
