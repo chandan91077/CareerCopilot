@@ -6,6 +6,7 @@
   },
   "files": [
     "main.js",
+    "startup.js",
     "media.js",
     "preload.js",
     "package.json",

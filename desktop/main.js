@@ -1,6 +1,7 @@
 const { app, BrowserWindow, Menu, Tray, ipcMain, globalShortcut, desktopCapturer, session, screen, dialog } = require('electron');
 const path = require('path');
 const { setupPermissions } = require('./media');
+const { watchOverlay } = require('./startup');
 const http = require('http');
 const fs = require('fs');
 
@@ -12,7 +13,7 @@ let localServer;
 let isQuitting = false;
 let isManuallyHidden = false;
 
-// ─── Persistent Lifecycle & Heartbeat Logging ───────────────────────
+// ─── Persistent Lifecycle Logging ───────────────────────
 const lifecycleLogDir = app.getPath('userData');
 const lifecycleLogPrimary = path.join(lifecycleLogDir, 'careercopilot-lifecycle.log');
 const lifecycleLogLocal = path.join(__dirname, 'careercopilot-lifecycle.log');
@@ -53,6 +54,7 @@ writeLifecycleLog('INFO', '=== CareerCopilot Desktop Process Initialized ===', {
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   writeLifecycleLog('WARN', '[APP] Another instance is already running. Quitting duplicate instance.', { pid: process.pid });
+  isQuitting = true;
   app.quit();
 } else {
   app.on('second-instance', (event, commandLine) => {
@@ -126,7 +128,11 @@ const mime = {
 // Only the local assistant can request audio. System capture is a separate,
 // user-initiated action from the video-only screen sharing picker.
 function appOrigin() {
-  return isDev ? 'http://localhost:5173' : 'http://127.0.0.1:' + localPort;
+  if (!isDev) return 'http://127.0.0.1:' + localPort;
+  const port = Number(process.env.CAREERCOPILOT_DEV_PORT);
+  return Number.isInteger(port) && port > 0 && port <= 65535
+    ? 'http://127.0.0.1:' + port
+    : 'http://localhost:5173'; // Direct electron . with a manually started client
 }
 
 // ─── Local static file server for packaged build (deterministic port) ─
@@ -369,43 +375,40 @@ function createWindow() {
   mainWindow.setSkipTaskbar(true);
   applyWin32ContentProtection(mainWindow);
 
-  const startUrl = isDev
-    ? 'http://localhost:5173/assistant'
-    : `http://127.0.0.1:${localPort}/assistant`;
-
-  writeLifecycleLog('INFO', '[WINDOW] Loading URL:', { startUrl, isDev });
+  const origin = appOrigin();
+  writeLifecycleLog('INFO', '[WINDOW] Starting assistant', { origin, isDev });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (new URL(url).origin !== appOrigin()) event.preventDefault();
   });
-  mainWindow.loadURL(startUrl);
+  const win = mainWindow;
+  const loadAssistant = watchOverlay(win, origin, {
+    onReady() {
+      writeLifecycleLog('INFO', '[WINDOW] Interface rendered');
+      if (!isManuallyHidden && !isQuitting) win.show();
+    },
+    onError(reason) {
+      if (isQuitting) return;
+      writeLifecycleLog('ERROR', '[WINDOW] Could not load the interface', { reason, origin });
+      isQuitting = true;
+      const advice = isDev
+        ? 'Run npm run electron from the desktop folder to start the frontend and app together.'
+        : 'Restart CareerCopilot. If this keeps happening, reinstall the app.';
+      dialog.showErrorBox('CareerCopilot could not start', reason + '\n\n' + advice);
+      app.quit();
+    },
+  });
+  win.webContents.on('render-process-gone', (_event, details) => {
+    writeLifecycleLog('ERROR', '[PROCESS] Renderer stopped', { reason: details.reason });
+    setTimeout(() => {
+      if (!isQuitting && !win.isDestroyed()) loadAssistant();
+    }, 1000);
+  });
+  loadAssistant();
 
   if (isDev && process.env.DEV_TOOLS === 'true') {
     mainWindow.webContents.openDevTools({ mode: 'detach' });
   }
-
-  mainWindow.once('ready-to-show', () => {
-    writeLifecycleLog('INFO', '[WINDOW] ready-to-show fired');
-    mainWindow.show();
-    reassertAlwaysOnTopAndWorkspace(mainWindow, 'ready-to-show');
-
-    // Sequential reinforcements during initial display phase
-    setTimeout(() => reassertAlwaysOnTopAndWorkspace(mainWindow, 'startup-500ms'), 500);
-    setTimeout(() => reassertAlwaysOnTopAndWorkspace(mainWindow, 'startup-1500ms'), 1500);
-
-    // Heartbeat timer every 2500ms:
-    // 1. Logs liveness & state to careercopilot-lifecycle.log
-    // 2. Re-asserts topmost and virtual workspace (ONLY if not manually hidden)
-    setInterval(() => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        const memMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
-        writeLifecycleLog('HEARTBEAT', `PID: ${process.pid} | Mem: ${memMb}MB | Visible: ${mainWindow.isVisible()} | ManuallyHidden: ${isManuallyHidden} | Minimized: ${mainWindow.isMinimized()} | Focused: ${mainWindow.isFocused()} | Bounds: ${JSON.stringify(mainWindow.getBounds())}`);
-        if (!isManuallyHidden && mainWindow.isVisible()) {
-          reassertAlwaysOnTopAndWorkspace(mainWindow, 'heartbeat-interval');
-        }
-      }
-    }, 2500);
-  });
 
   // ── Window Focus & Blur Listeners ──────────────────────────
   mainWindow.on('blur', () => {
@@ -452,10 +455,6 @@ function createWindow() {
     }
     writeLifecycleLog('INFO', '[WINDOW] restore event received');
     reassertAlwaysOnTopAndWorkspace(mainWindow, 'window-restore');
-  });
-
-  mainWindow.webContents.on('did-finish-load', () => {
-    writeLifecycleLog('INFO', '[WINDOW] Page finished loading');
   });
 
   mainWindow.webContents.on('media-started-playing', () => {
@@ -832,24 +831,6 @@ app.on('window-all-closed', () => {
 });
 
 // ─── Crash & Process Lifecycle Diagnostics ──────────────────────────
-app.on('render-process-gone', (event, webContents, details) => {
-  writeLifecycleLog('FATAL', '[PROCESS] Renderer process gone (crash/killed)', {
-    reason: details.reason,
-    exitCode: details.exitCode
-  });
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    writeLifecycleLog('INFO', '[PROCESS] Auto-recovering overlay after renderer crash...');
-    setTimeout(() => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        const startUrl = isDev
-          ? 'http://localhost:5173/assistant'
-          : `http://127.0.0.1:${localPort}/assistant`;
-        mainWindow.loadURL(startUrl);
-      }
-    }, 1000);
-  }
-});
-
 app.on('child-process-gone', (event, details) => {
   writeLifecycleLog('WARN', '[PROCESS] Child process gone', {
     type: details.type,

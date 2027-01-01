@@ -97,7 +97,7 @@ Flow:
 - Add a real `GROQ_API_KEY` or `OPENAI_API_KEY` in `server/.env` for speech and restart the API. A Gemini key alone can serve text and vision. The **Auto** menu uses configured text providers. A named model restricts the text request to that model.
 - If the meter stays flat, check the selected input and Windows **Privacy & security → Microphone → Let desktop apps access your microphone**. For system sound, play audio on your output device. In the browser, reselect a tab with audio if no track is returned.
 - A moving meter with a transcription error indicates that capture is working. Check the API URL, provider key, quota and server connection. The local input test does not call the provider.
-- During local development Vite proxies `/api` and `/socket.io` to port 5000. Production builds use `VITE_API_URL` or the existing hosted API. For a local Windows build, run `$env:VITE_API_URL="http://127.0.0.1:5000"` in PowerShell before building the client. Rebuild the desktop installer after changes to the client or Electron.
+- During browser development, Vite proxies `/api` and `/socket.io` to port 5000. Production builds use `VITE_API_URL` or the existing hosted API. For a local Windows build, run `$env:VITE_API_URL="http://127.0.0.1:5000"` in PowerShell before building the client. Rebuild the desktop installer after changes to the client or Electron.
 
 ### Screen sharing
 
@@ -113,7 +113,7 @@ From the repository root after installing client and server dependencies, run
 ```bash
 npm --prefix server run build
 npm --prefix client run build
-node --test client/tests/*.mjs server/tests/*.cjs desktop/media.test.js
+node --test client/tests/*.mjs server/tests/*.cjs desktop/*.test.js
 ```
 
 On a Windows device, check the meter for all three modes separately. Start a share in another signed-in browser, pause and resume audio, disconnect the viewer and rejoin, then stop the share. Check that sharing stops on the viewer and that live captions stop on pause.
@@ -207,15 +207,19 @@ _Port mapping: Admin panel starts on port `5174`._
 
 ### 4. Desktop Client Launch (Electron)
 
-To boot CareerCopilot inside the desktop shell frame:
+From the repository root, run these commands in PowerShell. If an older copy is running, right-click its system tray icon and choose **Quit CareerCopilot** first.
 
-```bash
-cd ../desktop
+```powershell
+cd desktop
 npm install
 npm run electron
 ```
 
-_Make sure client port `5173` is running locally to preview modifications in real-time inside the shell._
+The first launch installs missing client dependencies. Each launch starts its own local frontend, prints the assistant URL and opens Electron. Keep the terminal open. If port 5173 is occupied, the launcher selects an available port. Quitting the app stops this frontend.
+
+Desktop development uses the hosted API at `https://careercopilot-hu7q.onrender.com` by default. To use another backend, set `$env:VITE_API_URL="http://127.0.0.1:5000"` to your API address before running `npm run electron`. Set only the public API URL here. Provider keys belong on the server.
+
+The assistant accepts clicks once the login form or assistant has rendered. **Ctrl + /** toggles visibility. If a previous version leaves a blank area blocking clicks, hide it, quit it from the system tray and restart with the commands above. If client installation was interrupted, run `npm --prefix ../client install` from the desktop directory before restarting.
 
 ---
 
