@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Sparkles, ChevronLeft, ChevronRight, ArrowUp, Pause, Play, MonitorUp, Settings2, History,
-  AudioLines, Scan, Copy, Check, Captions, LoaderCircle, Mic, X, Minus, ArrowLeft, ChevronDown,
+  AudioLines, Scan, Copy, Check, Captions, LoaderCircle, Mic, X, Minus, Pencil, ChevronDown,
   Trash2, Volume2, GripVertical, FileText, Square,
 } from 'lucide-react';
 import { PreferencesPanel, Preferences, readSettings, languages, Tab } from '../components/assistant/Preferences';
@@ -13,6 +13,7 @@ import { sources, Source } from '../services/voice';
 import api from '../services/api';
 import { AssistantOptions, modelChoices, requestFailure, screenPayload } from '../services/assistant';
 import { AnswerLength, answerLengths, answerPreview, lengthGuidance, readAnswerLength } from '../services/answerLength';
+import { CodeBlock, splitAnswer } from '../services/answerCode';
 import './assistant.css';
 
 interface Answer {
@@ -20,26 +21,50 @@ interface Answer {
   length: AnswerLength;
   text: string;
   time: string;
-  code?: string;
+  blocks?: CodeBlock[];
+  spoken?: boolean;
   pending?: boolean;
   failed?: boolean;
 }
-type Draft = Pick<Answer, 'text' | 'code'>;
+type Draft = Pick<Answer, 'text' | 'blocks'>;
 type Panel = 'assistant' | 'transcript' | 'activity' | 'settings' | 'share';
 const clock = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const format = (value: number) => String(value).padStart(2, '0');
 const desktop = (window as any).electronAPI;
 
+function CopyButton({ label, value }: { label: string; value: string }) {
+  const [status, setStatus] = useState('');
+  useEffect(() => {
+    if (!status) return;
+    const timer = setTimeout(() => setStatus(''), 2000);
+    return () => clearTimeout(timer);
+  }, [status]);
+  return <button type="button" aria-live="polite" onClick={async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setStatus('Copied');
+    } catch { setStatus('Copy failed'); }
+  }}>
+    {status === 'Copied' ? <Check/> : <Copy/>}{status || label}
+  </button>;
+}
+
 const AnswerBody = memo(function AnswerBody({ answer }: { answer: Answer }) {
   const [expanded, setExpanded] = useState(false);
   const preview = answerPreview(answer.text, answer.length);
-  const code = answer.code && <pre><code>{answer.code}</code></pre>;
   return <>
     <div>{expanded ? answer.text : preview}</div>
     {preview !== answer.text && <button className="cc-soft" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       {expanded ? 'Show less' : 'Show full answer'}
     </button>}
-    {code && (answer.length === 'short' ? <details><summary>Code</summary>{code}</details> : code)}
+    {answer.blocks?.map(({ content, language }, i) =>
+      <div className="cc-code" key={i}>
+        <details open={answer.length !== 'short' || !answer.text}>
+          <summary>{language}</summary>
+          <pre><code>{content}</code></pre>
+        </details>
+        <CopyButton label="Copy code" value={content}/>
+      </div>)}
   </>;
 });
 
@@ -79,7 +104,7 @@ export default function AssistantOverlay() {
   const [index, setIndex] = useState(0);
   const [captions, setCaptions] = useState<{ source: string; text: string; time: string }[]>([]);
   const [notice, setNotice] = useState('');
-  const [copied, setCopied] = useState(false);
+  const composer = useRef<HTMLInputElement>(null);
   const answerCount = useRef(0);
   const requests = useRef(new Set<AbortController>());
   const transcript = useRef<HTMLDivElement>(null);
@@ -88,7 +113,8 @@ export default function AssistantOverlay() {
   const current = history[index];
   const voice = useVoice(settings, (text, source) => {
     setCaptions(previous => [...previous, { text, source: sources[source], time: clock() }]);
-    if (settings.autoAnswer) void ask(text);
+    if (settings.autoAnswer) void ask(text, '', undefined, true);
+    else if (!input && !image) setInput(text);
   });
   const listening = voice.state === 'live';
   const paused = voice.state === 'paused';
@@ -104,7 +130,7 @@ export default function AssistantOverlay() {
       if (resumeListening) voice.start(false, next);
     }
     setSettings(next);
-    const { instructions, ...preferences } = next;
+    const { instructions, speechTerms, ...preferences } = next;
     localStorage.setItem('cc:preferences:v1', JSON.stringify(preferences));
   }
 
@@ -118,13 +144,19 @@ export default function AssistantOverlay() {
     open('settings');
   }
 
-  async function ask(question: string, screenshot = '', draft?: Draft) {
+  function editQuestion(text: string) {
+    setInput(text);
+    open('assistant');
+    composer.current?.focus();
+  }
+
+  async function ask(question: string, screenshot = '', draft?: Draft, spoken = false) {
     retry.current = undefined;
     const id = answerCount.current++;
     const time = clock();
     const label = question || settings.vision;
     const length = settings.answerLength;
-    const item = { question: label, length, time, text: '', pending: true };
+    const item = { question: label, length, spoken, time, text: '', pending: true };
     setHistory(previous => [...previous, item]);
     setIndex(id);
     const controller = new AbortController();
@@ -152,10 +184,11 @@ export default function AssistantOverlay() {
         ...(screenshot ? { image: capture, userInstruction: prompt } : { question: prompt }),
       }, { signal: controller.signal, timeout: 75000 });
       const result = screenshot ? data?.analysis : data?.answer;
-      if (!result || !(result.hint || result.text)) throw new Error('No answer returned. Check the backend version or choose a different model.');
+      const parsed = splitAnswer(result?.hint || result?.text || '', result?.codeSnippet || result?.code);
+      if (!parsed.text && !parsed.blocks.length) throw new Error('No answer returned. Check the backend version or choose a different model.');
       update({
         question: screenshot && !question ? result.questionDetected || label : label,
-        text: (result.hint || result.text).trim(), code: draft ? draft.code : result.codeSnippet || result.code,
+        text: parsed.text, blocks: draft ? draft.blocks : parsed.blocks,
       });
     } catch (error: any) {
       if (controller.signal.aborted) return;
@@ -258,7 +291,7 @@ export default function AssistantOverlay() {
   const activity = panel === 'activity';
   const SourceIcon = settings.source === 'mic' ? Mic : settings.source === 'both' ? AudioLines : Volume2;
   const toggleListen = () => {
-    if (!paused) return voice.stop();
+    if (!paused) return voice.pause();
     setNotice('');
     if (options?.speech === false) {
       setNotice('Speech is unavailable. Configure Groq, OpenAI or Gemini on the updated backend. You can still test input in Settings.');
@@ -271,6 +304,9 @@ export default function AssistantOverlay() {
     style={{ '--cc-opacity': nativeOpacity ? 1 : settings.opacity / 100, '--cc-size': settings.font + 'px' } as React.CSSProperties}>
     <main className="cc-window">
       <header className="cc-card cc-toolbar">
+        {desktop ? <button className="cc-close" aria-label="Quit CareerCopilot" title="Quit CareerCopilot"
+          onClick={() => desktop.requestQuit ? desktop.requestQuit() : setNotice('Quit from the system tray and restart the updated desktop app.')}><X/></button>
+          : <Link className="cc-close" aria-label="Close assistant" title="Back to dashboard" to="/dashboard"><X/></Link>}
         <div className="cc-brand"><span className="cc-logo"><AudioLines/></span><span>CareerCopilot</span></div>
         <GripVertical className="cc-grip"/>
         <button className="cc-listen" data-live={!paused} onClick={toggleListen} aria-label={paused ? 'Start listening' : 'Pause listening'}>
@@ -288,8 +324,7 @@ export default function AssistantOverlay() {
         <div className="cc-spacer"/>
         <button aria-label="Activity" title="Activity" aria-pressed={activity} onClick={() => open(activity ? 'assistant' : 'activity')}><History/></button>
         <button aria-label="Settings" title="Settings" aria-pressed={panel === 'settings'} onClick={() => open(panel === 'settings' ? 'assistant' : 'settings')}><Settings2/></button>
-        {desktop ? <button title="Hide window (Ctrl + /)" aria-label="Hide window" onClick={() => desktop.hideOverlayWindow()}><Minus/></button>
-          : <Link title="Dashboard" aria-label="Dashboard" to="/dashboard"><ArrowLeft/></Link>}
+        {desktop && <button title="Hide window (Ctrl + /)" aria-label="Hide window" onClick={() => desktop.hideOverlayWindow()}><Minus/></button>}
       </header>
 
       <section className="cc-card cc-body">
@@ -328,7 +363,7 @@ export default function AssistantOverlay() {
             {!captions.length && <p className="cc-hint">{listening ? 'Listening for speech. Captions appear after a pause.' : 'Start listening to see your transcript here.'}</p>}
             {captions.map(({ text, source, time }, i) =>
               <div className="cc-line" key={i}><small>{time} · {source}</small><p>{text}</p>
-                <button onClick={() => { setInput(text); open('assistant'); }}>Ask about this</button>
+                <button onClick={() => editQuestion(text)}><Pencil/>Edit and ask</button>
               </div>)}
           </div> : <div className="cc-scroll cc-feed" key={index} aria-live="polite">
             {!current ? <div className="cc-welcome">
@@ -342,7 +377,7 @@ export default function AssistantOverlay() {
               <small>Live audio goes to the transcription service. Test input stays on this device.</small>
             </div> : <>
               <div className="cc-row cc-prompt">
-                {!current.pending && !current.failed && current.length !== settings.answerLength &&
+                {current.text && !current.pending && !current.failed && current.length !== settings.answerLength &&
                   <button className="cc-soft" onClick={() => void ask(current.question, '', current)}>
                     Rewrite · {answerLengths[settings.answerLength]}
                   </button>}
@@ -353,17 +388,12 @@ export default function AssistantOverlay() {
                   {current.failed ? current.text : <AnswerBody answer={current}/>}
                   <div className="cc-row">
                     <small>{current.time} · {answerLengths[current.length]}</small>
+                    {current.spoken && <button onClick={() => editQuestion(current.question)}><Pencil/>Edit question</button>}
                     {current.failed && retry.current?.id === index && <button onClick={() => {
                       const request = retry.current;
-                      if (request) void ask(request.question, request.screenshot, request.draft);
+                      if (request) void ask(request.question, request.screenshot, request.draft, !!current.spoken);
                     }}>{retry.current.screenshot ? 'Retry screenshot' : 'Retry'}</button>}
-                    <button onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText([current.text, current.code].filter(Boolean).join('\n\n'));
-                        setCopied(true);
-                        setTimeout(() => setCopied(false), 1400);
-                      } catch { setNotice('Clipboard unavailable. Select the answer to copy it.'); }
-                    }}>{copied ? <Check/> : <Copy/>}{copied ? 'Copied' : 'Copy all'}</button>
+                    <CopyButton label="Copy all" value={[current.text, ...(current.blocks || []).map(block => block.content)].filter(Boolean).join('\n\n')}/>
                   </div>
                 </article>}
             </>}
@@ -375,7 +405,7 @@ export default function AssistantOverlay() {
             {activity && (history.length > 0 || captions.length > 0) && <button className="cc-muted" onClick={clearSession}><Trash2/>Clear session</button>}
             <button aria-label="Close panel" onClick={() => open('assistant')}><X/></button>
           </div>
-          {panel === 'settings' ? <PreferencesPanel {...{ tab, settings, patch, voice, resume }} selectTab={setTab}/> :
+          {panel === 'settings' ? <PreferencesPanel {...{ tab, settings, patch, voice, resume }} groqSpeech={!!options?.groqSpeech} selectTab={setTab}/> :
             panel === 'share' ? <SharePanel share={share}/> :
               <div className="cc-scroll">
                 {!history.length && <p className="cc-hint">Questions and answers for this session will appear here.</p>}
@@ -401,7 +431,7 @@ export default function AssistantOverlay() {
         <button type="button" aria-label="Previous answer" disabled={!index} onClick={() => move(-1)}><ChevronLeft/></button>
         <span className="cc-count">{current ? index + 1 : 0}/{history.length}</span>
         <button type="button" aria-label="Next answer" disabled={index >= history.length - 1} onClick={() => move(1)}><ChevronRight/></button>
-        <input aria-label="Question" value={input} onChange={e => setInput(e.target.value)} maxLength={5000}
+        <input ref={composer} aria-label="Question" value={input} onChange={e => setInput(e.target.value)} maxLength={5000}
           placeholder={image ? settings.vision : 'Ask a question…'}/>
         <select aria-label="Answer length" title={lengthGuidance[settings.answerLength]} value={settings.answerLength}
           onChange={e => patch({ answerLength: readAnswerLength(e.target.value) })}>

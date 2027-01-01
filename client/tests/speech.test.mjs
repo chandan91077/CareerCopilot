@@ -19,7 +19,7 @@ function simulate(pauseMs = 1000, threshold) {
     const block = new Float32Array(128).fill(level);
     for (let i = 0; i < ms; i += 8) worker.process(level === null ? [[]] : [[block]]);
   }
-  return { audio, feed };
+  return { audio, feed, finish: () => worker.port.onmessage({ data: 'finish' }) };
 }
 
 test('silence and short clicks are not uploaded', () => {
@@ -74,4 +74,46 @@ test('idle loopback and low background noise do not create requests', () => {
   feed(1800, 0.0003);
   feed(1500, null);
   assert.equal(audio.length, 0);
+});
+
+test('the microphone retains half a second of quiet speech before a louder word', () => {
+  const { audio, feed } = simulate();
+  feed(1000, 0);
+  feed(496, 0.001);
+  feed(400, 0.004);
+  feed(1200);
+  assert.equal(audio.length, 1);
+  const samples = audio[0].samples;
+  assert.equal(samples.filter(value => value > 0 && value < 0.002).length, 496 * 16);
+  assert.equal(samples.filter(value => value > 0.003).length, 400 * 16);
+});
+
+test('no silence is inserted at a 15-second boundary, even if only the end of a word remains', () => {
+  const { audio, feed } = simulate();
+  feed(15048, 0.1);
+  feed(1200);
+  assert.equal(audio.length, 2);
+  assert.ok(audio[1].samples[0] > 0);
+  assert.equal(audio[0].samples.length + audio[1].samples.length, (15048 + 320) * 16);
+  assert.equal(audio[1].final, true);
+});
+
+test('pressing Pause immediately after speaking flushes only the recorded phrase', () => {
+  const { audio, feed, finish } = simulate();
+  feed(600, 0.1);
+  finish();
+  finish();
+  feed(1800, 0.3);
+  assert.equal(audio.length, 1);
+  assert.equal(audio[0].samples.length, 600 * 16);
+  assert.equal(audio[0].final, true);
+});
+
+test('silence at a full 30 seconds only signals completion', () => {
+  const { audio, feed } = simulate();
+  feed(30000, 0.08);
+  feed(1200);
+  assert.equal(audio.length, 3);
+  assert.equal(audio[2].final, true);
+  assert.equal(audio[2].samples, undefined);
 });

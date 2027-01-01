@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onNavigateNext: (callback) => ipcRenderer.on('navigate-next', () => callback()),
 
   // ── Window controls ─────────────────────────────────────────────
+  requestQuit: () => ipcRenderer.send('request-quit'),
   hideOverlayWindow: () => ipcRenderer.invoke('hide-overlay'),
   setWindowOpacity: (opacity) => ipcRenderer.invoke('set-opacity', opacity),
 

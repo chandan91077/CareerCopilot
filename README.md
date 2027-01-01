@@ -91,6 +91,14 @@ Flow:
 3. With everyone's permission, press **Listen** and check for **Live**. Play a spoken question and allow a short pause. The green meter shows input. **Transcript** shows recognized words. **Settings → Speech** controls automatic answers. Switching sources during a live session restarts capture on the selected source. Changing the microphone device, language or pause length stops capture.
 4. **Analyze** or **Ctrl + Enter** previews one screenshot. Choose a model and press **Send** to upload that image or **Esc** to discard it. If analysis fails, **Retry screenshot** resends the same capture using the current model. The most recent failed request is kept in memory until the next question or session reset. Sharing and listening have separate stop controls. Hiding the overlay keeps both running.
 
+### Speech and overlay controls
+
+- Choose **Microphone**, select your input device in **Settings → Sound** and check the input meter. Under **Speech**, choose **English** for short English questions or **Auto-detect** if you switch languages. Edit **Technical terms** for names and acronyms. This list accompanies audio sent to the transcription provider for this session.
+- With Groq configured, **Higher accuracy** opts into the full Whisper V3 model. It can cost more than the default Turbo model.
+- Turn off **Answer spoken questions automatically** to check and correct the transcript in the question box before sending. Use **Transcript → Edit and ask** for another phrase. With automatic answers enabled, use **Edit question** on a spoken answer to correct and resubmit it.
+- **Pause** stops audio capture and finishes transcribing the last recorded phrase. Clearing the session cancels pending requests. The top-left **×** opens a quit confirmation on desktop or returns to the dashboard in a browser. **−** hides the desktop app while the session continues.
+- **Copy code** copies just that snippet, including indentation, without the explanation or Markdown fences.
+
 ### Interview answer length
 
 Choose **Short**, **Medium** or **Long** beside the model menu or under **Settings → Style → Answer length**. The choice is saved on this device and applies to typed questions, spoken questions and screenshots. **Font size** changes only the text on screen.
