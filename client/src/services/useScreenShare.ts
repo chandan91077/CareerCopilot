@@ -1,492 +1,242 @@
-import { useState, useRef, useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
+import api, { getApiUrl } from './api';
 
-const getSocketUrl = () => {
-  const baseUrl = import.meta.env.VITE_API_URL || 'https://careercopilot-hu7q.onrender.com';
-  return baseUrl.replace(/\/api\/?$/, '');
-};
+export type ScreenShareStatus = 'idle' | 'connecting' | 'sharing' | 'connected' |
+  'disconnected' | 'stopped' | 'expired' | 'error';
 
-const getApiUrl = (path: string) => {
-  const baseUrl = import.meta.env.VITE_API_URL || 'https://careercopilot-hu7q.onrender.com';
-  const normalizedBase = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl;
-  const apiBase = normalizedBase.endsWith('/api') ? normalizedBase : `${normalizedBase}/api`;
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  if (apiBase.endsWith('/api') && normalizedPath.startsWith('/api/')) {
-    return `${apiBase}${normalizedPath.substring(4)}`;
-  }
-  return `${apiBase}${normalizedPath}`;
-};
-
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-  ],
-};
-
-export type ScreenShareStatus = 
-  | 'idle'
-  | 'connecting'
-  | 'sharing'
-  | 'connected'
-  | 'disconnected'
-  | 'stopped'
-  | 'expired'
-  | 'error';
-
-export interface ActiveSessionInfo {
+interface Session {
   sessionId: string;
   password?: string;
   expiresAt: string;
-  status: string;
+  ticket: string;
+  iceServers: RTCIceServer[];
 }
+
+const stopTracks = (stream?: MediaStream) => stream?.getTracks().forEach(track => track.stop());
+const stopRemote = (sessionId: string) => api.post('/screen-share/stop', { sessionId }, { timeout: 8000 }).catch(() => {});
 
 export function useScreenShare() {
   const [status, setStatus] = useState<ScreenShareStatus>('idle');
-  const [errorMsg, setErrorMsg] = useState<string>('');
-  const [activeSession, setActiveSession] = useState<ActiveSessionInfo | null>(null);
-  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
-  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [errorMsg, setError] = useState('');
+  const [activeSession, setSession] = useState<Session | null>(null);
+  const [remoteStream, setRemote] = useState<MediaStream | null>(null);
+  const [localStream, setLocal] = useState<MediaStream | null>(null);
+  const [paired, setPaired] = useState(false);
+  const [controlAllowed, setControl] = useState(false);
+  const allowed = useRef(false);
+  const socket = useRef<Socket>();
+  const release = useRef<() => void>();
+  const generation = useRef(0);
 
-  const socketRef = useRef<Socket | null>(null);
-  const pcRef = useRef<RTCPeerConnection | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-
-  // Initialize socket connection
-  const initSocket = useCallback(() => {
-    if (socketRef.current && socketRef.current.connected) {
-      return socketRef.current;
-    }
-    const socket = io(getSocketUrl(), {
-      transports: ['websocket', 'polling'],
-      reconnection: true,
-    });
-    socketRef.current = socket;
-    return socket;
+  const finish = useCallback((next: ScreenShareStatus, message = '') => {
+    generation.current++;
+    release.current?.();
+    release.current = undefined;
+    socket.current = undefined;
+    setRemote(null);
+    setLocal(null);
+    setPaired(false);
+    allowed.current = false;
+    setControl(false);
+    setSession(null);
+    setStatus(next);
+    setError(message);
   }, []);
 
-  // Cleanup WebRTC & Socket
-  const cleanup = useCallback(() => {
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
-      mediaStreamRef.current = null;
-    }
-    if (pcRef.current) {
-      pcRef.current.close();
-      pcRef.current = null;
-    }
-    if (socketRef.current) {
-      socketRef.current.disconnect();
-      socketRef.current = null;
-    }
-    setLocalStream(null);
-    setRemoteStream(null);
-  }, []);
-
-  // Ensure cleanup on unmount
   useEffect(() => {
+    const leave = () => finish('stopped');
+    window.addEventListener('pagehide', leave);
     return () => {
-      cleanup();
+      window.removeEventListener('pagehide', leave);
+      leave();
     };
-  }, [cleanup]);
+  }, [finish]);
 
-  /**
-   * Candidate: Start explicit screen capture and create session
-   */
-  const startScreenShare = useCallback(async (selectedSourceId?: string) => {
+  async function begin(invite?: { sessionId: string; password: string }, sourceId?: string) {
+    finish('connecting');
+    const request = generation.current;
+    const current = () => request === generation.current;
+    const host = !invite;
+    let stream: MediaStream | undefined;
+    let info: Session | undefined;
+    let connection: Socket | undefined;
+    let peer: RTCPeerConnection | undefined;
+    let expiry: number | undefined;
+    let deadline: number | undefined;
+    let candidates: RTCIceCandidateInit[] = [];
+
+    function resetPeer() {
+      window.clearTimeout(deadline);
+      const previous = peer;
+      peer = undefined;
+      previous?.close();
+      candidates = [];
+      setRemote(null);
+      setPaired(false);
+      setControl(false);
+      allowed.current = false;
+    }
+
+    release.current = () => {
+      window.clearTimeout(expiry);
+      resetPeer();
+      stopTracks(stream);
+      if (host && info) {
+        connection?.emit('stop');
+        void stopRemote(info.sessionId);
+      }
+      connection?.io.off('reconnect_failed');
+      connection?.removeAllListeners().disconnect();
+    };
+
     try {
-      setStatus('connecting');
-      setErrorMsg('');
-
-      let stream: MediaStream;
-
-      // Check if running in Electron
-      const isElectron = !!(window as any).electronAPI;
-      if (isElectron) {
-        let sourceIdToUse = selectedSourceId;
-        if (!sourceIdToUse && (window as any).electronAPI?.getScreenSources) {
-          try {
-            const sources = await (window as any).electronAPI.getScreenSources();
-            const screenSource = sources.find((s: any) => s.id.startsWith('screen:')) || sources[0];
-            if (screenSource) {
-              sourceIdToUse = screenSource.id;
-            }
-          } catch (e) {
-            console.warn('[SCREEN-SHARE] Failed to get desktop sources:', e);
-          }
-        }
-
-        if (sourceIdToUse) {
-          // Query dynamic screen dimensions & DPI scaling
-          let captureWidth = 1920;
-          let captureHeight = 1080;
-
-          if ((window as any).electronAPI?.getScreenResolution) {
-            try {
-              const res = await (window as any).electronAPI.getScreenResolution(sourceIdToUse);
-              if (res && res.physicalWidth && res.physicalHeight) {
-                captureWidth = res.physicalWidth;
-                captureHeight = res.physicalHeight;
-              } else if (res && res.width && res.height) {
-                captureWidth = res.width;
-                captureHeight = res.height;
-              }
-            } catch (e) {
-              console.warn('[SCREEN-SHARE] Failed to query screen resolution:', e);
-            }
-          } else {
-            const dpr = window.devicePixelRatio || 1;
-            captureWidth = Math.round((window.screen?.width || 1920) * dpr);
-            captureHeight = Math.round((window.screen?.height || 1080) * dpr);
-          }
-
-          console.log(`[SCREEN-SHARE] Requesting dynamic capture: max ${captureWidth}x${captureHeight}`);
-
-          try {
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: false,
-              video: {
-                mandatory: {
-                  chromeMediaSource: 'desktop',
-                  chromeMediaSourceId: sourceIdToUse,
-                  minWidth: 0,
-                  maxWidth: captureWidth,
-                  minHeight: 0,
-                  maxHeight: captureHeight,
-                  maxFrameRate: 30,
-                },
-              } as any,
-            });
-          } catch (firstErr: any) {
-            console.warn('[SCREEN-SHARE] Initial capture with max bounds failed, retrying with flexible constraints:', firstErr);
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: false,
-              video: {
-                mandatory: {
-                  chromeMediaSource: 'desktop',
-                  chromeMediaSourceId: sourceIdToUse,
-                  maxFrameRate: 30,
-                },
-              } as any,
-            });
-          }
-        } else {
-          stream = await navigator.mediaDevices.getDisplayMedia({
-            video: { cursor: 'always' } as any,
+      if (host) {
+        if ((window as any).electronAPI) {
+          if (!sourceId) throw new Error('Choose a window or display first.');
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId, maxFrameRate: 30 } } as MediaTrackConstraints,
             audio: false,
           });
+        } else {
+          if (!navigator.mediaDevices?.getDisplayMedia) throw new Error('Use HTTPS or localhost to share a screen.');
+          stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
         }
-      } else {
-        // Browser standard display media prompt (explicit candidate selection)
-        stream = await navigator.mediaDevices.getDisplayMedia({
-          video: { cursor: 'always' } as any,
-          audio: false,
+        if (!current()) return stopTracks(stream);
+        const track = stream.getVideoTracks()[0];
+        if (!track || track.readyState !== 'live') throw new Error('No active screen selected.');
+        track.onended = () => { if (current()) finish('stopped'); };
+        setLocal(stream);
+      }
+      const response = await api.post<Session>(host ? '/screen-share/create' : '/screen-share/join',
+        invite || { durationMinutes: 60 }, { timeout: 20000 });
+      info = response.data;
+      if (!current()) {
+        if (host) void stopRemote(info.sessionId);
+        return;
+      }
+      if (!info.ticket) throw new Error('Update the screen sharing server and the app together.');
+      setSession(info);
+      expiry = window.setTimeout(() => {
+        if (current()) finish('expired', 'This session expired. Start a new share.');
+      }, Math.max(0, Date.parse(info.expiresAt) - Date.now()));
+
+      const origin = new URL(getApiUrl('/'), location.href).origin;
+      const channel = io(origin + '/screen-share', {
+        auth: { ticket: info.ticket }, autoConnect: false,
+        reconnectionAttempts: 6, timeout: 8000, forceNew: true,
+      });
+      connection = channel;
+      socket.current = channel;
+
+      const fail = (message: string) => { if (current()) finish('error', message); };
+      function waitForPeer() {
+        resetPeer();
+        setStatus(host ? 'sharing' : 'connecting');
+        if (!host) deadline = window.setTimeout(() => fail('Presenter unavailable. Ask them to check their connection.'), 30000);
+      }
+      channel.on('connect', waitForPeer);
+      channel.on('disconnect', () => {
+        if (!current()) return;
+        resetPeer();
+        if (channel.active) setStatus('connecting');
+        else fail('Session disconnected. Please reconnect.');
+      });
+      channel.on('connect_error', err => { if (!channel.active) fail(err.message); });
+      const onRetryFailed = () => fail('Signalling failed. Check your network and retry.');
+      channel.io.on('reconnect_failed', onRetryFailed);
+      channel.on('ended', reason => {
+        if (reason === 'occupied') return fail('This session already has a viewer.');
+        finish(reason === 'expired' ? 'expired' : 'stopped');
+      });
+      channel.on('peer-left', waitForPeer);
+
+      function negotiate(task: (pc: RTCPeerConnection) => Promise<void>) {
+        const pc = peer;
+        if (!pc) return;
+        task(pc).catch(() => {
+          if (pc === peer) fail('Could not connect the video stream. Try reconnecting.');
         });
       }
-
-      mediaStreamRef.current = stream;
-      setLocalStream(stream);
-
-      // Handle track ending (user clicks browser/OS native "Stop Sharing" button)
-      const videoTrack = stream.getVideoTracks()[0];
-      if (videoTrack) {
-        videoTrack.onended = () => {
-          console.log('[SCREEN-SHARE] Track ended by candidate OS controls');
-          stopScreenShare();
+      channel.on('paired', () => {
+        resetPeer();
+        let pc: RTCPeerConnection;
+        try {
+          pc = new RTCPeerConnection({ iceServers: response.data.iceServers });
+        } catch {
+          return fail('Video unavailable. Check browser support and ICE server settings.');
+        }
+        peer = pc;
+        const timeout = () => fail('Video connection timed out. Check your network or TURN configuration.');
+        deadline = window.setTimeout(timeout, 30000);
+        pc.onconnectionstatechange = () => {
+          if (pc !== peer) return;
+          if (pc.connectionState === 'connected') {
+            window.clearTimeout(deadline);
+            setStatus(host ? 'sharing' : 'connected');
+            setPaired(true);
+          } else if (pc.connectionState === 'failed') timeout();
+          else if (pc.connectionState === 'disconnected') {
+            window.clearTimeout(deadline);
+            deadline = window.setTimeout(timeout, 15000);
+          }
         };
-      }
-
-      // Create session on backend API
-      const token = localStorage.getItem('token');
-      const response = await fetch(getApiUrl('/api/screen-share/create'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ durationMinutes: 60 }),
-      });
-
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.message || 'Failed to create screen share session');
-      }
-
-      const sessionData = await response.json();
-      setActiveSession({
-        sessionId: sessionData.sessionId,
-        password: sessionData.password,
-        expiresAt: sessionData.expiresAt,
-        status: 'active',
-      });
-
-      // Setup Socket signaling
-      const socket = initSocket();
-      const pc = new RTCPeerConnection(RTC_CONFIG);
-      pcRef.current = pc;
-
-      // Add local video track to PeerConnection
-      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
-
-      // Relay ICE candidates
-      pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          socket.emit('screen-share:ice-candidate', {
-            sessionId: sessionData.sessionId,
-            candidate: event.candidate,
+        pc.onicecandidate = event => {
+          if (pc === peer && event.candidate) channel.emit('ice', event.candidate);
+        };
+        pc.ontrack = event => { if (pc === peer) setRemote(event.streams[0] || new MediaStream([event.track])); };
+        if (stream) {
+          stream.getVideoTracks().forEach(track => pc.addTrack(track, stream!));
+          negotiate(async pc => {
+            await pc.setLocalDescription(await pc.createOffer());
+            if (pc === peer) channel.emit('offer', pc.localDescription);
           });
         }
-      };
-
-      pc.onconnectionstatechange = () => {
-        console.log('[WEBRTC:CANDIDATE] Connection state:', pc.connectionState);
-        if (pc.connectionState === 'connected') {
-          setStatus('sharing');
-        } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
-          setStatus('disconnected');
-        }
-      };
-
-      // Register as host in socket room
-      socket.emit('screen-share:host-register', { sessionId: sessionData.sessionId });
-
-      // When a viewer joins, create and send WebRTC offer
-      socket.on('screen-share:viewer-joined', async ({ viewerSocketId }) => {
-        console.log('[WEBRTC:CANDIDATE] Viewer joined, creating offer for socket:', viewerSocketId);
-        try {
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          socket.emit('screen-share:offer', {
-            sessionId: sessionData.sessionId,
-            offer,
-            targetSocketId: viewerSocketId,
-          });
-        } catch (err: any) {
-          console.error('[WEBRTC:CANDIDATE] Error creating offer:', err);
-        }
       });
 
-      // Handle SDP answer from viewer
-      socket.on('screen-share:answer', async ({ answer }) => {
-        console.log('[WEBRTC:CANDIDATE] Received SDP answer from viewer');
-        try {
-          if (pc.signalingState !== 'stable') {
-            await pc.setRemoteDescription(new RTCSessionDescription(answer));
-          }
-        } catch (err: any) {
-          console.error('[WEBRTC:CANDIDATE] Error setting remote answer:', err);
+      channel.on('ice', candidate => negotiate(async pc => {
+        if (pc.remoteDescription) await pc.addIceCandidate(candidate);
+        else candidates.push(candidate);
+      }));
+      channel.on(host ? 'answer' : 'offer', description => negotiate(async pc => {
+        await pc.setRemoteDescription(description);
+        if (pc !== peer) return;
+        for (const candidate of candidates.splice(0)) await pc.addIceCandidate(candidate);
+        if (!host) {
+          await pc.setLocalDescription(await pc.createAnswer());
+          if (pc === peer) channel.emit('answer', pc.localDescription);
         }
-      });
+      }));
 
-      // Handle incoming ICE candidate from viewer
-      socket.on('screen-share:ice-candidate', async ({ candidate }) => {
-        try {
-          if (candidate && pc.remoteDescription) {
-            await pc.addIceCandidate(new RTCIceCandidate(candidate));
-          }
-        } catch (err: any) {
-          console.error('[WEBRTC:CANDIDATE] Error adding ICE candidate:', err);
-        }
-      });
-
-      // Handle incoming remote mouse & keyboard control inputs from viewer
-      socket.on('screen-share:remote-input', ({ input }) => {
-        const isElectron = !!(window as any).electronAPI;
-        if (isElectron && (window as any).electronAPI?.executeRemoteInput) {
-          (window as any).electronAPI.executeRemoteInput(input);
-        }
-      });
-
-      setStatus('sharing');
-      return sessionData;
-    } catch (err: any) {
-      console.error('[SCREEN-SHARE] Start failed:', err);
-      setStatus('error');
-      setErrorMsg(err.message || 'Could not start screen sharing');
-      cleanup();
-      throw err;
-    }
-  }, [initSocket, cleanup]);
-
-  /**
-   * Candidate: Explicitly stop screen sharing session
-   */
-  const stopScreenShare = useCallback(async () => {
-    if (activeSession?.sessionId) {
-      try {
-        const token = localStorage.getItem('token');
-        await fetch(getApiUrl('/api/screen-share/stop'), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({ sessionId: activeSession.sessionId }),
+      if (host) {
+        channel.on('remote-input', input => {
+          if (allowed.current && peer?.connectionState === 'connected') (window as any).electronAPI?.executeRemoteInput?.(input);
         });
-      } catch (err) {
-        console.warn('[SCREEN-SHARE] Error calling stop endpoint:', err);
+      } else {
+        channel.on('control-permission', enabled => setControl(enabled === true));
       }
-
-      if (socketRef.current) {
-        socketRef.current.emit('screen-share:stop', { sessionId: activeSession.sessionId });
-      }
+      channel.connect();
+    } catch (error: any) {
+      if (current()) finish('error', error.response?.data?.message ||
+        (error.name === 'NotAllowedError' ? 'Sharing cancelled or blocked. Choose a screen to try again.' : error.message));
     }
+  }
 
-    cleanup();
-    setActiveSession(null);
-    setStatus('stopped');
-  }, [activeSession, cleanup]);
-
-  /**
-   * Viewer: Join authorized screen share session with Session ID and Password
-   */
-  const joinScreenShare = useCallback(async (sessionId: string, password: string) => {
-    try {
-      setStatus('connecting');
-      setErrorMsg('');
-
-      const cleanSessionId = sessionId.trim().toUpperCase();
-      const cleanPassword = password.trim().toUpperCase();
-
-      // Validate credentials against backend REST API
-      const token = localStorage.getItem('token');
-      const response = await fetch(getApiUrl('/api/screen-share/join'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ sessionId: cleanSessionId, password: cleanPassword }),
-      });
-
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.message || 'Invalid Session ID or Password');
-      }
-
-      const joinData = await response.json();
-      setActiveSession({
-        sessionId: joinData.sessionId,
-        expiresAt: joinData.expiresAt,
-        status: 'active',
-      });
-
-      // Initialize Socket signaling & RTCPeerConnection for viewer
-      const socket = initSocket();
-      const pc = new RTCPeerConnection(RTC_CONFIG);
-      pcRef.current = pc;
-
-      // Handle incoming remote screen stream track
-      pc.ontrack = (event) => {
-        console.log('[WEBRTC:VIEWER] Received remote stream track:', event.track.kind);
-        if (event.streams && event.streams[0]) {
-          setRemoteStream(event.streams[0]);
-          setStatus('connected');
-        }
-      };
-
-      pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          socket.emit('screen-share:ice-candidate', {
-            sessionId: cleanSessionId,
-            candidate: event.candidate,
-          });
-        }
-      };
-
-      pc.onconnectionstatechange = () => {
-        console.log('[WEBRTC:VIEWER] Connection state:', pc.connectionState);
-        if (pc.connectionState === 'connected') {
-          setStatus('connected');
-        } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
-          setStatus('disconnected');
-        }
-      };
-
-      // Handle WebRTC SDP offer from host candidate
-      socket.on('screen-share:offer', async ({ offer, senderSocketId }) => {
-        console.log('[WEBRTC:VIEWER] Received SDP offer from host');
-        try {
-          await pc.setRemoteDescription(new RTCSessionDescription(offer));
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          socket.emit('screen-share:answer', {
-            sessionId: cleanSessionId,
-            answer,
-            targetSocketId: senderSocketId,
-          });
-        } catch (err: any) {
-          console.error('[WEBRTC:VIEWER] Error handling offer:', err);
-        }
-      });
-
-      // Handle ICE candidates from host candidate
-      socket.on('screen-share:ice-candidate', async ({ candidate }) => {
-        try {
-          if (candidate && pc.remoteDescription) {
-            await pc.addIceCandidate(new RTCIceCandidate(candidate));
-          }
-        } catch (err: any) {
-          console.error('[WEBRTC:VIEWER] Error adding ICE candidate:', err);
-        }
-      });
-
-      // Handle host stopping screen share
-      socket.on('screen-share:stopped', () => {
-        console.log('[WEBRTC:VIEWER] Candidate stopped screen sharing');
-        setStatus('stopped');
-        cleanup();
-      });
-
-      socket.on('screen-share:host-disconnected', () => {
-        console.log('[WEBRTC:VIEWER] Candidate host disconnected');
-        setStatus('disconnected');
-      });
-
-      // Join socket room
-      socket.emit('screen-share:join-room', { sessionId: cleanSessionId });
-
-    } catch (err: any) {
-      console.error('[SCREEN-SHARE:VIEWER] Join failed:', err);
-      setStatus('error');
-      setErrorMsg(err.message || 'Could not connect to screen sharing session');
-      cleanup();
-      throw err;
-    }
-  }, [initSocket, cleanup]);
-
-  /**
-   * Viewer: Disconnect from stream
-   */
-  const disconnectViewer = useCallback(() => {
-    cleanup();
-    setActiveSession(null);
-    setStatus('idle');
-  }, [cleanup]);
-
-  /**
-   * Viewer: Send remote mouse/keyboard control input to candidate host
-   */
-  const sendRemoteInput = useCallback((input: any) => {
-    if (socketRef.current && activeSession?.sessionId) {
-      socketRef.current.emit('screen-share:remote-input', {
-        sessionId: activeSession.sessionId,
-        input,
-      });
-    }
-  }, [activeSession]);
+  const sendRemoteInput = useCallback((input: unknown) => {
+    if (controlAllowed && socket.current?.connected) socket.current.emit('remote-input', input);
+  }, [controlAllowed]);
 
   return {
-    status,
-    errorMsg,
-    activeSession,
-    localStream,
-    remoteStream,
-    startScreenShare,
-    stopScreenShare,
-    joinScreenShare,
-    disconnectViewer,
+    status, errorMsg, activeSession, remoteStream, localStream, paired, controlAllowed,
+    allowControl: (enabled: boolean) => {
+      allowed.current = enabled && paired;
+      setControl(allowed.current);
+      socket.current?.emit('control-permission', allowed.current);
+    },
+    startScreenShare: (sourceId?: string) => begin(undefined, sourceId),
+    stopScreenShare: () => finish('stopped'),
+    joinScreenShare: (sessionId: string, password: string) => begin({ sessionId: sessionId.trim(), password: password.trim() }),
+    disconnectViewer: () => finish('idle'),
     sendRemoteInput,
   };
 }

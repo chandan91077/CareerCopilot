@@ -86,16 +86,37 @@ Request paths:
 
 Flow:
 
-1. User speaks or sends text/screenshot.
-2. Server gets latest parsed resume for personalization.
-3. OpenAI generates concise response (and optional code snippet).
-4. If OpenAI key is missing/fails, server returns fallback mock guidance so UI still works.
+1. Open **AI Assistant** on the dashboard or launch the Windows desktop app. Start in **Settings → Sound**. Choose **Microphone**, **System audio**, or **Mic + system audio**.
+2. Click **Test input** and speak or play sound. This meter works locally without uploading audio. Stop the test, then press **Paused** to start live transcription. Changing the source, microphone, language or pause time stops capture. Start again after the change.
+3. For browser audio, use HTTPS or localhost, choose a tab or display in Chrome or Edge, and enable audio in the picker. Windows desktop uses loopback capture. A headset helps avoid echo in combined mode.
+4. With permission from everyone involved, use **Live** to send speech for transcription. The app sends mono WAV audio after a pause and splits long speech into segments. **Transcript** contains captions. **Speech** lets you turn off automatic answers or select English, Hindi or automatic detection.
+5. **Persona** controls résumé context and session guidelines. **Analyze** or **Ctrl + Enter** previews a screenshot. Press **Send** to upload it or **Esc** to discard it. The app no longer writes debug screenshots. Live sharing and audio have separate stop buttons. Hiding the window does not stop capture.
 
-## OpenAI and Fallback Behavior
+### Audio configuration and troubleshooting
 
-- If `OPENAI_API_KEY` is present, `OpenAIService` uses models (`gpt-4o-mini`, `gpt-4o`, `whisper-1`).
-- If key is missing, service returns deterministic mock responses.
-- This lets local development run without breaking the UI.
+- Add a real `GROQ_API_KEY` or `OPENAI_API_KEY` in `server/.env` for speech and restart the API. A Gemini key alone can serve text and vision. The **Auto** menu uses configured text providers. A named model restricts the text request to that model.
+- If the meter stays flat, check the selected input and Windows **Privacy & security → Microphone → Let desktop apps access your microphone**. For system sound, play audio on your output device. In the browser, reselect a tab with audio if no track is returned.
+- A moving meter with a transcription error indicates that capture is working. Check the API URL, provider key, quota and server connection. The local input test does not call the provider.
+- During local development Vite proxies `/api` and `/socket.io` to port 5000. Production builds use `VITE_API_URL` or the existing hosted API. For a local Windows build, run `$env:VITE_API_URL="http://127.0.0.1:5000"` in PowerShell before building the client. Rebuild the desktop installer after changes to the client or Electron.
+
+### Screen sharing
+
+- Use **Share**, select one source, then start sharing. Give the session ID and temporary password privately to one signed-in viewer using **Watch Stream**. The session expires in 60 minutes. Stop sharing to end it earlier. The stream is video only. Windows remote control requires the presenter to grant it per viewer. It controls the entire desktop, so leave it off unless you trust the viewer.
+- Deploy the updated server, client and desktop build together. The signalling server issues session tickets after authentication. Use one server process for this in-memory signalling implementation. Proxy WebSocket and polling requests at `/socket.io/`.
+- For networks that block direct WebRTC connectivity, configure `TURN_URLS` (comma-separated TURN URLs) and `TURN_SECRET` on the server for a coturn REST relay. Keep the shared secret out of the client. Without a relay the app attempts direct connectivity using STUN.
+- Set a private, stable `JWT_SECRET` before deployment. With no secret the server generates a temporary one and users must sign in again after a restart. Docker Compose reads the server settings from the shell or root `.env`.
+
+### Regression checks
+
+From the repository root after installing client and server dependencies, run
+
+```bash
+npm --prefix server run build
+npm --prefix client run build
+node --test client/tests/*.mjs server/tests/*.cjs desktop/media.test.js
+```
+
+On a Windows device, check the meter for all three modes separately. Start a share in another signed-in browser, pause and resume audio, disconnect the viewer and rejoin, then stop the share. Check that sharing stops on the viewer and that live captions stop on pause.
 
 ## Current Wiring Status
 

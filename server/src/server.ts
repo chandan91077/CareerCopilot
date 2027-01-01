@@ -9,12 +9,16 @@ import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
 import dns from 'dns';
+import { randomBytes } from 'crypto';
 
 // Ensure IPv4 is resolved first to avoid IPv6 socket connection timeouts on Windows
 dns.setDefaultResultOrder('ipv4first');
 
 // Load environment variables
 dotenv.config();
+// Initialise the same process-local key for login and middleware before the
+// CommonJS route modules load. Use a stable, private JWT_SECRET in production.
+if (!process.env.JWT_SECRET) process.env.JWT_SECRET = randomBytes(32).toString('hex');
 
 // Imports router modules
 import authRoutes from './routes/auth.routes';

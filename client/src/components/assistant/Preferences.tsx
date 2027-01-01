@@ -1,0 +1,138 @@
+import { useEffect, useState } from 'react';
+import { AudioLines, SlidersHorizontal, UserRound, Languages, Keyboard, Scan, RotateCcw } from 'lucide-react';
+import { SoundOptions, sources } from '../../services/voice';
+import type { useVoice } from '../../services/useVoice';
+
+export interface Preferences extends SoundOptions {
+  persona: string;
+  instructions: string;
+  useResume: boolean;
+  theme: string;
+  opacity: number;
+  font: number;
+  detail: string;
+  tone: string;
+  autoAnswer: boolean;
+  vision: string;
+}
+
+export const defaults: Preferences = {
+  source: 'mic', device: '', gain: 100, pauseMs: 1000, language: 'auto',
+  persona: 'Job interview', instructions: '', useResume: true,
+  theme: 'graphite', opacity: 96, font: 15,
+  detail: 'Balanced', tone: 'Professional', autoAnswer: true, vision: 'Explain the question',
+};
+
+export const languages: Record<string, string> = { auto: 'Auto-detect', en: 'English', hi: 'Hindi' };
+const tabs = { Sound: AudioLines, Persona: UserRound, Style: SlidersHorizontal, Speech: Languages, Vision: Scan, Keys: Keyboard };
+export type Tab = keyof typeof tabs;
+
+export function readSettings(): Preferences {
+  try {
+    const stored = JSON.parse(localStorage.getItem('cc:preferences:v1') || '{}');
+    if (stored.source && !(stored.source in sources)) return defaults;
+    return { ...defaults, ...stored, instructions: '' };
+  } catch { return defaults; }
+}
+
+interface Props {
+  tab: Tab;
+  selectTab: (tab: Tab) => void;
+  settings: Preferences;
+  patch: (values: Partial<Preferences>) => void;
+  voice: ReturnType<typeof useVoice>;
+  resume: string;
+}
+
+export function PreferencesPanel({ tab, selectTab, settings: s, patch, voice, resume }: Props) {
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  useEffect(() => {
+    if (tab !== 'Sound' || !navigator.mediaDevices?.enumerateDevices) return;
+    const refresh = () => navigator.mediaDevices.enumerateDevices().then(list =>
+      setDevices(list.filter(device => device.kind === 'audioinput' && device.deviceId && device.deviceId !== 'default'))
+    ).catch(() => setDevices([]));
+    refresh();
+    navigator.mediaDevices.addEventListener('devicechange', refresh);
+    return () => navigator.mediaDevices.removeEventListener('devicechange', refresh);
+  }, [tab, voice.state]);
+
+  function choice(key: keyof Preferences, title: string, values: string[] | Record<string, string>) {
+    const entries = Array.isArray(values) ? values.map(v => [v, v]) : Object.entries(values);
+    return <label>{title}
+      <select value={String(s[key])} onChange={event => patch({ [key]: event.target.value })}>
+        {entries.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select>
+    </label>;
+  }
+
+  function slider(key: 'gain' | 'pauseMs' | 'opacity' | 'font', title: string, min: number, max: number, step: number, suffix: string) {
+    return <label><span className="cc-row">{title}<output>{s[key]}{suffix}</output></span>
+      <input type="range" min={min} max={max} step={step} value={s[key]} onChange={e => patch({ [key]: Number(e.target.value) })}/>
+    </label>;
+  }
+
+  return <>
+    <div className="cc-tabs" aria-label="Settings sections">
+      {(Object.keys(tabs) as Tab[]).map(key => {
+        const Icon = tabs[key];
+        return <button key={key} aria-pressed={tab === key} onClick={() => selectTab(key)}><Icon/>{key}</button>;
+      })}
+    </div>
+    <div className="cc-scroll cc-settings" key={tab}>
+      {tab === 'Sound' && <>
+        <div className="cc-two">
+          {choice('source', 'Listen to', sources)}
+          {s.source !== 'system' ? choice('device', 'Input device', {
+            '': 'Default microphone',
+            ...(s.device && !devices.some(d => d.deviceId === s.device) ? { [s.device]: 'Saved microphone (unavailable)' } : {}),
+            ...Object.fromEntries(devices.map((d, i) => [d.deviceId, d.label || 'Microphone ' + (i + 1)])),
+          }) : <p className="cc-hint">Windows captures speaker output. In a browser, choose a tab or screen and enable audio.</p>}
+        </div>
+        <div className="cc-row cc-test">
+          <button className="cc-soft" onClick={() => voice.state === 'paused' ? voice.start(true) : voice.stop()}>
+            <AudioLines/>{voice.state === 'paused' ? 'Test input' : voice.state === 'testing' ? 'Stop test' : 'Pause'}
+          </button>
+          <meter aria-label="Input level" min={0} max={100} value={voice.level}/>
+          <span>{voice.level}%</span>
+        </div>
+        <p className="cc-hint">Test locally without uploading audio. Speak or play sound and check the level. Changing the source pauses capture.</p>
+        <div className="cc-two">
+          {slider('gain', 'Input gain', 25, 200, 5, '%')}
+          {slider('pauseMs', 'Speech pause', 500, 2500, 100, ' ms')}
+        </div>
+      </>}
+      {tab === 'Persona' && <>
+        {choice('persona', 'Practice mode', ['Job interview', 'Coding practice', 'Behavioural interview', 'System design'])}
+        <label>Guidelines for this session<textarea rows={3} value={s.instructions} maxLength={1000}
+          placeholder="Focus on my projects and use examples from my experience."
+          onChange={event => patch({ instructions: event.target.value })}/></label>
+        <label className="cc-check"><input type="checkbox" checked={s.useResume} onChange={e => patch({ useResume: e.target.checked })}/>
+          Use my latest résumé · {resume || 'Upload a résumé on the dashboard'}</label>
+      </>}
+      {tab === 'Style' && <>
+        {choice('theme', 'Theme', { graphite: 'Graphite', black: 'Pure black', midnight: 'Midnight blue' })}
+        {slider('opacity', 'Panel opacity', 60, 100, 1, '%')}
+        {slider('font', 'Answer size', 12, 23, 1, ' px')}
+      </>}
+      {tab === 'Speech' && <>
+        {choice('language', 'Recognition and answer language', languages)}
+        <div className="cc-two">
+          {choice('tone', 'Tone', ['Professional', 'Conversational', 'Technical'])}
+          {choice('detail', 'Answer length', ['Concise', 'Balanced', 'Detailed'])}
+        </div>
+        <label className="cc-check"><input type="checkbox" checked={s.autoAnswer} onChange={e => patch({ autoAnswer: e.target.checked })}/>
+          Answer spoken questions automatically</label>
+      </>}
+      {tab === 'Vision' && <>
+        {choice('vision', 'Default screenshot instruction', ['Explain the question', 'Give me a hint', 'Review my code', 'Solve step by step'])}
+        <p className="cc-hint">Analyze opens a screenshot preview. Send uploads that single image to the AI service. Screen sharing is a separate video session with a viewer.</p>
+      </>}
+      {tab === 'Keys' && <div className="cc-keys">
+        {Object.entries({ 'Send question': 'Enter', 'Close panel or discard preview': 'Esc', 'Capture screen': 'Ctrl + Enter',
+          'Previous / next answer': 'Ctrl + [ / ]', 'Move desktop overlay': 'Ctrl + arrows', 'Hide / show desktop overlay': 'Ctrl + /' })
+          .map(([label, keys]) => <div className="cc-row" key={label}>{label}<kbd>{keys}</kbd></div>)}
+      </div>}
+      <button className="cc-muted" onClick={() => patch(defaults)}><RotateCcw/>Reset preferences</button>
+    </div>
+  </>;
+}

@@ -99,7 +99,7 @@ export class ScreenShareService {
     // Verify password hash
     const isValidPassword = await bcrypt.compare(password.trim().toUpperCase(), session.passwordHash);
     if (!isValidPassword) {
-      return { ok: false, error: 'Invalid Session Password', statusCode: 401 };
+      return { ok: false, error: 'Invalid Session Password', statusCode: 403 };
     }
 
     return {

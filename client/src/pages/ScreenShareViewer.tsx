@@ -23,13 +23,16 @@ export default function ScreenShareViewer() {
     remoteStream,
     joinScreenShare,
     disconnectViewer,
+    controlAllowed,
     sendRemoteInput,
   } = useScreenShare();
 
   const [sessionId, setSessionId] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [remoteControlEnabled, setRemoteControlEnabled] = useState(true);
+  const [requestedControl, setRemoteControlEnabled] = useState(false);
+  const remoteControlEnabled = controlAllowed && requestedControl;
+  useEffect(() => { if (!controlAllowed) setRemoteControlEnabled(false); }, [controlAllowed]);
 
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -40,7 +43,7 @@ export default function ScreenShareViewer() {
     if (remoteVideoRef.current && remoteStream) {
       remoteVideoRef.current.srcObject = remoteStream;
     }
-  }, [remoteStream]);
+  }, [remoteStream, status]);
 
   const getNormalizedCoordinates = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     if (!containerRef.current) return { xRatio: 0.5, yRatio: 0.5 };
@@ -177,7 +180,7 @@ export default function ScreenShareViewer() {
             Join Screen Sharing Session
           </h1>
           <p className="text-slate-500 dark:text-slate-400 mt-1">
-            Enter the authorized candidate Session ID and Temporary Password to view real-time screen stream & remote control.
+            Enter the authorized candidate Session ID and Temporary Password to watch the shared screen. The presenter decides whether to grant control.
           </p>
         </div>
 
@@ -204,7 +207,7 @@ export default function ScreenShareViewer() {
               <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 flex items-start gap-3 text-xs">
                 <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-semibold">Authentication Failed</p>
+                  <p className="font-semibold">Connection issue</p>
                   <p className="mt-0.5">{errorMsg}</p>
                 </div>
               </div>
@@ -272,6 +275,7 @@ export default function ScreenShareViewer() {
                 )}
               </button>
             </form>
+            {isConnecting && <button className="w-full text-sm text-indigo-500" onClick={disconnectViewer}>Cancel</button>}
           </div>
         </div>
       ) : (
@@ -286,6 +290,7 @@ export default function ScreenShareViewer() {
               
               {/* Remote Control Toggle */}
               <button
+                disabled={!controlAllowed}
                 onClick={() => setRemoteControlEnabled(!remoteControlEnabled)}
                 className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
                   remoteControlEnabled
@@ -295,7 +300,7 @@ export default function ScreenShareViewer() {
               >
                 <MousePointer className="w-3.5 h-3.5" />
                 <Keyboard className="w-3.5 h-3.5" />
-                Remote Control: {remoteControlEnabled ? 'ON' : 'OFF'}
+                {controlAllowed ? (remoteControlEnabled ? 'Release control' : 'Use controls') : 'View only'}
               </button>
             </div>
 
@@ -322,6 +327,7 @@ export default function ScreenShareViewer() {
           >
             <video
               ref={remoteVideoRef}
+              muted
               autoPlay
               playsInline
               controls={false}

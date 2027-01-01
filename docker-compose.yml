@@ -19,8 +19,12 @@ services:
     environment:
       - PORT=5000
       - MONGO_URI=mongodb://database:27017/ai-interview-platform
-      - JWT_SECRET=super-secret-jwt-key-change-in-prod
+      - JWT_SECRET=${JWT_SECRET}
+      - TURN_URLS=${TURN_URLS}
+      - TURN_SECRET=${TURN_SECRET}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - GROQ_API_KEY=${GROQ_API_KEY}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
     depends_on:
       - database
 
