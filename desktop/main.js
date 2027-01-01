@@ -649,8 +649,8 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('set-opacity', (event, opacity) => {
-    if (mainWindow && !isManuallyHidden) {
-      mainWindow.setOpacity(parseFloat(opacity));
+    if (mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents && Number.isFinite(opacity)) {
+      mainWindow.setOpacity(Math.max(0.3, Math.min(1, opacity)));
     }
   });
 

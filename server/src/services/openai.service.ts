@@ -1,3 +1,4 @@
+import { assistantCompletion, assistantOptions, transcribeSpeech } from './assistantProviders';
 import OpenAI from 'openai';
 import { PromptConfig } from '../models';
 import dns from 'dns';
@@ -289,51 +290,6 @@ async function getSystemPrompt(key: keyof typeof DEFAULT_PROMPTS): Promise<strin
   return DEFAULT_PROMPTS[key];
 }
 
-interface VisionClientOption {
-  provider: 'openai' | 'gemini' | 'groq';
-  client: OpenAI;
-  models: string[];
-}
-
-function getVisionClientOptions(): VisionClientOption[] {
-  const options: VisionClientOption[] = [];
-  const openaiKey = process.env.OPENAI_API_KEY?.trim();
-  const geminiKey = process.env.GEMINI_API_KEY?.trim();
-  const groqKey = (process.env.GROQ_API_KEY || process.env.GROK_API_KEY)?.trim();
-
-  // Priority 1: Gemini Vision (Google AI Studio OpenAI-compatible endpoint: ultra-fast, high-resolution OCR, verified active)
-  if (geminiKey && geminiKey.length > 0) {
-    options.push({
-      provider: 'gemini',
-      client: new OpenAI({
-        apiKey: geminiKey,
-        baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai/'
-      }),
-      models: [process.env.GEMINI_MODEL || 'gemini-flash-latest']
-    });
-  }
-
-  // Priority 2: OpenAI (gpt-4o flagship, with gpt-4o-mini as fallback)
-  if (openaiKey && openaiKey.length > 0) {
-    options.push({
-      provider: 'openai',
-      client: new OpenAI({ apiKey: openaiKey }),
-      models: ['gpt-4o', 'gpt-4o-mini']
-    });
-  }
-
-  // Priority 3: Groq (active models from live Groq catalog)
-  if (groqKey && groqKey.length > 0) {
-    options.push({
-      provider: 'groq',
-      client: new OpenAI({ apiKey: groqKey, baseURL: 'https://api.groq.com/openai/v1' }),
-      models: [process.env.GROQ_VISION_MODEL || 'qwen/qwen3.8-27b']
-    });
-  }
-
-  return options;
-}
-
 export class OpenAIService {
   static async reviewResume(resumeText: string) {
     const ai = getOpenAIClient();
@@ -501,14 +457,11 @@ Evaluate the user response against the STAR method for behavioral answers. Highl
   }
 
   static assistantModels() {
-    return getAllTextProviderConfigs().map(config => config.models[0]);
+    return assistantOptions().models;
   }
 
-  static async analyzeScreen(base64Image: string, resumeText: string, userInstruction?: string) {
-    const visionOptions = getVisionClientOptions();
-    if (!visionOptions.length) throw new Error('Vision unavailable');
-    const cleanBase64 = base64Image.replace(/^data:image\/png;base64,/, '').trim();
-
+  static async analyzeScreen(base64Image: string, resumeText: string, userInstruction?: string, model?: string) {
+    const url = base64Image.startsWith('data:') ? base64Image : 'data:image/png;base64,' + base64Image;
     const instructionPrompt = userInstruction && userInstruction.trim().length > 0
       ? `USER TYPED INSTRUCTION: "${userInstruction.trim()}"`
       : 'No specific instruction typed. Provide the full solution and analysis for the exact problem visible on screen.';
@@ -551,121 +504,33 @@ Output strictly valid JSON matching this schema:
   "codeSnippet": "Complete working solution code for the VISIBLE problem, or empty string if not a coding problem"
 }`;
 
-    for (const option of visionOptions) {
-      try {
-        const dummyConfig: AIClientConfig = {
-          client: option.client,
-          model: option.models[0],
-          visionModel: option.models[0]
-        };
-
-        const imageUrlPayload: any = {
-          url: `data:image/png;base64,${cleanBase64}`
-        };
-        // OpenAI detail='high' enables 512x512 multi-tile OCR; other providers expect standard image_url
-        if (option.provider === 'openai') {
-          imageUrlPayload.detail = 'high';
-        }
-
-        const messages = [
-          { role: 'system', content: systemPrompt },
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text: `${instructionPrompt}\n\n[Candidate Resume Context for style/background]:\n${resumeText ? resumeText.slice(0, 1000) : 'Standard software engineering profile'}`
-              },
-              {
-                type: 'image_url',
-                image_url: imageUrlPayload
-              }
-            ]
-          }
-        ];
-
-        const response = await createChatCompletionWithFallback(
-          dummyConfig,
-          {
-            messages,
-            response_format: { type: 'json_object' },
-            max_tokens: 4096
-          },
-          option.models,
-          true
-        );
-
-        const content = response.choices[0]?.message?.content || '{}';
-        const parsed = JSON.parse(content.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
-        if (typeof parsed.hint !== 'string' || !parsed.hint.trim()) continue;
-        return {
-          questionDetected: typeof parsed.questionDetected === 'string' ? parsed.questionDetected : '',
-          hint: parsed.hint,
-          codeSnippet: typeof parsed.codeSnippet === 'string' ? parsed.codeSnippet : ''
-        };
-      } catch {
-        console.warn('[AI-Vision] No usable answer from', option.provider);
-      }
-    }
-    throw new Error('Vision unavailable');
+    const parsed = await assistantCompletion([
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: [
+        { type: 'text', text: instructionPrompt + '\nResume context: ' + resumeText.slice(0, 1000) },
+        { type: 'image_url', image_url: { url } },
+      ] },
+    ], model, true);
+    return {
+      questionDetected: typeof parsed.questionDetected === 'string' ? parsed.questionDetected : '',
+      hint: parsed.hint,
+      codeSnippet: typeof parsed.codeSnippet === 'string' ? parsed.codeSnippet : '',
+    };
   }
 
   static async answerAssistantQuery(question: string, resumeText: string, model?: string) {
-    const providers = getAllTextProviderConfigs();
-    const selected = model ? providers.find(p => p.models[0] === model) : providers[0];
-    if (!selected) throw new Error('Model unavailable');
-    const ai = { client: selected.client, model: selected.models[0], visionModel: selected.models[0] };
-    try {
-      const response = await createChatCompletionWithFallback(ai, {
-        messages: [
-          {
-            role: 'system',
-            content: `Coach the user through a practice interview. Follow their requested language, tone, role and response length.
+    const parsed = await assistantCompletion([
+      { role: 'system', content: `Coach the user through a practice interview. Follow their requested language, tone, role and response length.
 For behavioural questions give a natural first-person answer based only on the supplied background. Never invent experience.
 For coding questions use the requested programming language, include complete working code and explain complexity and key edge cases.
-Return JSON with "text" for the answer and "code" for code only (an empty string for non-coding questions).`
-          },
-          {
-            role: 'user',
-            content: `Candidate's Resume:\n${resumeText}\n\nTranscribed Audio/Question:\n${question}`
-          }
-        ],
-        response_format: { type: 'json_object' }
-      }, model ? [model] : selected.models, !!model);
-
-      const parsed = JSON.parse(response.choices[0].message.content || '{}');
-      if (typeof parsed.text !== 'string' || !parsed.text.trim()) throw new Error('Empty answer');
-      return { text: parsed.text, code: typeof parsed.code === 'string' ? parsed.code : '' };
-    } catch (err: any) {
-      console.error('[OpenAIService.answerAssistantQuery] Live AI generation error:', err?.message || err);
-      throw err;
-    }
+Return JSON with "text" for the answer and "code" for code only (an empty string for non-coding questions).` },
+      { role: 'user', content: 'Candidate resume:\n' + resumeText.slice(0, 6000) + '\nQuestion:\n' + question },
+    ], model);
+    return { text: parsed.text, code: typeof parsed.code === 'string' ? parsed.code : '' };
   }
 
-  static async transcribeAudio(audioBuffer: Buffer, filename: string, language = 'auto'): Promise<string> {
-    const groqKey = (process.env.GROQ_API_KEY || process.env.GROK_API_KEY)?.trim();
-    const openaiKey = process.env.OPENAI_API_KEY?.trim();
-    const providers = [
-      { apiKey: groqKey, baseURL: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3-turbo' },
-      { apiKey: openaiKey, baseURL: undefined, model: 'whisper-1' },
-    ];
-    let failure: unknown = new Error('No speech provider configured');
-    for (const { apiKey, baseURL, model } of providers) {
-      if (!apiKey) continue;
-      try {
-        const client = new OpenAI({ apiKey, baseURL, timeout: 15000, maxRetries: 0 });
-        const result = await client.audio.transcriptions.create({
-          file: await OpenAI.toFile(audioBuffer, filename),
-          model,
-          ...(language === 'auto' ? {} : { language }),
-          temperature: 0,
-        });
-        return result.text.trim();
-      } catch (error) {
-        failure = error;
-      }
-    }
-    throw failure;
+  static async transcribeAudio(audioBuffer: Buffer, filename: string, language = 'auto') {
+    return transcribeSpeech(audioBuffer, filename, language);
   }
 }
 export { DEFAULT_PROMPTS };

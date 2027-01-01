@@ -18,6 +18,7 @@ interface VoiceEvents {
   busy: (pending: boolean) => void;
   transcript: (text: string) => void;
   error: (message: string) => void;
+  warning: (message: string) => void;
 }
 
 export function encodeWave(samples: Float32Array, rate: number) {
@@ -44,19 +45,25 @@ export function encodeWave(samples: Float32Array, rate: number) {
 }
 
 export function captureVoice(options: SoundOptions, events: VoiceEvents,
-  transcribe: (file: Blob, signal: AbortSignal) => Promise<string>) {
+  transcribe?: (file: Blob, signal: AbortSignal) => Promise<string>) {
   const controller = new AbortController();
   const { signal } = controller;
   const tracks: MediaStreamTrack[] = [];
   let context: AudioContext | undefined;
   let processor: AudioWorkletNode | undefined;
   let volume: GainNode | undefined;
+  const inputs: MediaStreamAudioSourceNode[] = [];
+  let silenceTimer: number | undefined;
+  let signalSeen = false;
+  const threshold = options.source === 'mic' ? 0.006 : 0.0015;
   let pending = 0;
   let queue = Promise.resolve();
-  let sentence = '';
 
   function stop() {
     controller.abort();
+    window.clearTimeout(silenceTimer);
+    inputs.forEach(node => node.disconnect());
+    volume?.disconnect();
     if (processor) {
       processor.port.onmessage = null;
       processor.disconnect();
@@ -74,23 +81,29 @@ export function captureVoice(options: SoundOptions, events: VoiceEvents,
 
   function onChunk({ data }: MessageEvent<{ level?: number; samples?: Float32Array; final?: boolean }>) {
     if (signal.aborted) return;
-    if (data.level !== undefined) return events.level(data.level);
+    if (data.level !== undefined) {
+      if (!signalSeen && data.level >= threshold) {
+        signalSeen = true;
+        window.clearTimeout(silenceTimer);
+        events.warning('');
+      }
+      return events.level(data.level);
+    }
+    const samples = data.samples;
+    if (!samples || !transcribe) return;
     if (pending >= 5) return fail('Transcription is falling behind. Check your connection and start again.');
     pending++;
     events.busy(true);
-    // Keep speech in order even on slow networks. Join long segments at the next real pause.
+    // Keep speech in order. A full 15-second segment also gets an answer if playback never goes silent.
     queue = queue.then(async () => {
       if (signal.aborted) return;
-      if (data.samples) {
-        const text = (await transcribe(encodeWave(data.samples, context!.sampleRate), signal)).trim();
-        if (signal.aborted) return;
-        if (text && !/^(thanks? for watching|thank you|subtitles by .+|um|uh)[.! ]*$/i.test(text)) {
-          sentence = (sentence + ' ' + text).trim();
-        }
-      }
-      if (data.final || sentence.length > 1600) {
-        if (sentence) events.transcript(sentence);
-        sentence = '';
+      const text = (await transcribe(encodeWave(samples, context!.sampleRate), signal)).trim();
+      if (signal.aborted) return;
+      if (text && !/^(thanks? for watching|thank you|subtitles by .+|um|uh)[.! ]*$/i.test(text)) {
+        events.warning('');
+        events.transcript(text);
+      } else {
+        events.warning('Audio received, but no speech was recognized. Check the source and language.');
       }
       if (--pending === 0) events.busy(false);
     }).catch(error => fail(error.message || 'Transcription failed. Try again.'));
@@ -157,15 +170,26 @@ export function captureVoice(options: SoundOptions, events: VoiceEvents,
     if (signal.aborted) return;
     volume = context.createGain();
     volume.gain.value = options.gain / 100;
-    context.createMediaStreamSource(first).connect(volume);
-    if (second) context.createMediaStreamSource(second).connect(volume);
+    inputs.push(context.createMediaStreamSource(first));
+    if (second) inputs.push(context.createMediaStreamSource(second));
+    for (const input of inputs) input.connect(volume);
     processor = new AudioWorkletNode(context, 'career-speech', {
-      channelCount: 1, channelCountMode: 'explicit', numberOfOutputs: 0,
-      processorOptions: { pauseMs: options.pauseMs },
+      channelCount: 1, channelCountMode: 'explicit', numberOfOutputs: 1, outputChannelCount: [1],
+      processorOptions: { pauseMs: options.pauseMs, threshold },
     });
     processor.port.onmessage = onChunk;
     processor.onprocessorerror = () => fail('Audio processing stopped. Start listening again.');
-    volume.connect(processor);
+    // Keep Chromium pulling audio through silent periods. The worklet never
+    // copies input to its output. The muted sink also prevents feedback.
+    const silent = context.createGain();
+    silent.gain.value = 0;
+    volume.connect(processor).connect(silent).connect(context.destination);
+    silenceTimer = window.setTimeout(() => {
+      if (signal.aborted || signalSeen) return;
+      events.warning(options.source === 'mic'
+        ? 'No microphone signal. Check your input device, mute switch and input gain.'
+        : 'No audio signal. Play speech through the active output device. In a browser, share a tab with audio.');
+    }, 7000);
     events.ready();
   }
 

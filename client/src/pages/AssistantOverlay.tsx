@@ -9,8 +9,9 @@ import { PreferencesPanel, Preferences, readSettings, languages, Tab } from '../
 import { SharePanel } from '../components/assistant/SharePanel';
 import { useScreenShare } from '../services/useScreenShare';
 import { useVoice } from '../services/useVoice';
-import { sources } from '../services/voice';
+import { sources, Source } from '../services/voice';
 import api from '../services/api';
+import { AssistantOptions, modelChoices, requestFailure, screenPayload } from '../services/assistant';
 import './assistant.css';
 
 interface Answer {
@@ -51,9 +52,13 @@ export default function AssistantOverlay() {
   const [input, setInput] = useState('');
   const [image, setImage] = useState('');
   const [resume, setResume] = useState('');
-  const [models, setModels] = useState<string[]>([]);
+  const [options, setOptions] = useState<AssistantOptions>();
+  const [optionsError, setOptionsError] = useState('');
+  const [reload, setReload] = useState(0);
+  const choices = modelChoices(options);
   const [model, setModel] = useState('');
-  const [speechEnabled, setSpeechEnabled] = useState<boolean>();
+  const [nativeOpacity, setNativeOpacity] = useState(!!desktop?.setWindowOpacity && desktop.platform === 'win32');
+  const retry = useRef<{ id: number; question: string; screenshot: string }>();
   const [history, setHistory] = useState<Answer[]>([]);
   const [index, setIndex] = useState(0);
   const [captions, setCaptions] = useState<{ source: string; text: string; time: string }[]>([]);
@@ -76,8 +81,11 @@ export default function AssistantOverlay() {
     const next = { ...settings, ...changes };
     if (next.source !== settings.source || next.device !== settings.device ||
         next.language !== settings.language || next.pauseMs !== settings.pauseMs) {
+      const resumeListening = listening && next.source !== settings.source;
       voice.stop();
       voice.clearError();
+      setNotice('');
+      if (resumeListening) voice.start(false, next);
     }
     setSettings(next);
     const { instructions, ...preferences } = next;
@@ -95,6 +103,7 @@ export default function AssistantOverlay() {
   }
 
   async function ask(question: string, screenshot = '') {
+    retry.current = undefined;
     const id = answerCount.current++;
     const time = clock();
     const label = question || settings.vision;
@@ -113,19 +122,25 @@ export default function AssistantOverlay() {
       setHistory(previous => previous.map((answer, i) => i === id ? { ...item, ...changes, pending: false } : answer));
     }
     try {
+      if (screenshot && model && !options?.providers) {
+        throw new Error('This backend only supports Auto for screenshots. Choose Auto or update the server.');
+      }
+      const capture = screenshot ? await screenPayload(screenshot, !!options?.imageFormats?.includes('jpeg')) : '';
       const prompt = preference + '\n\n' + label;
       const { data } = await api.post(screenshot ? '/assistant/analyze-screen' : '/assistant/ask', {
-        useResume: settings.useResume,
-        ...(screenshot ? { image: screenshot, userInstruction: prompt } : { question: prompt, model }),
-      }, { signal: controller.signal, timeout: 60000 });
-      const result = screenshot ? data.analysis : data.answer;
-      if (!result || !(result.hint || result.text)) throw new Error('Empty response');
+        useResume: settings.useResume, model,
+        ...(screenshot ? { image: capture, userInstruction: prompt } : { question: prompt }),
+      }, { signal: controller.signal, timeout: 75000 });
+      const result = screenshot ? data?.analysis : data?.answer;
+      if (!result || !(result.hint || result.text)) throw new Error('No answer returned. Check the backend version or choose a different model.');
       update({
         question: screenshot && !question ? result.questionDetected || label : label,
         text: result.hint || result.text, code: result.codeSnippet || result.code,
       });
     } catch (error: any) {
-      update({ failed: true, text: error.response?.data?.message || 'Could not reach the AI service. Check your connection and try again.' });
+      if (controller.signal.aborted) return;
+      if (id === answerCount.current - 1) retry.current = { id, question, screenshot };
+      update({ failed: true, text: requestFailure(error, screenshot ? 'Screen analysis' : 'AI answer') });
     } finally {
       requests.current.delete(controller);
     }
@@ -134,6 +149,7 @@ export default function AssistantOverlay() {
   function clearSession() {
     voice.stop();
     requests.current.forEach(controller => controller.abort());
+    retry.current = undefined;
     answerCount.current = 0;
     setIndex(0);
     setHistory([]);
@@ -166,10 +182,6 @@ export default function AssistantOverlay() {
   useEffect(() => {
     const abort = new AbortController();
     api.get('/resume/latest', { signal: abort.signal }).then(({ data }) => setResume(data.originalName)).catch(() => {});
-    api.get('/assistant/options', { signal: abort.signal }).then(({ data }) => {
-      setModels(data.models || []);
-      setSpeechEnabled(data.speech);
-    }).catch(() => {});
     desktop?.onScreenCapture(showImage);
     desktop?.onNavigatePrev(() => move(-1));
     desktop?.onNavigateNext(() => move(1));
@@ -192,6 +204,29 @@ export default function AssistantOverlay() {
   }, []);
 
   useEffect(() => {
+    const abort = new AbortController();
+    setOptionsError('');
+    api.get<AssistantOptions>('/assistant/options', { signal: abort.signal, timeout: 45000 })
+      .then(({ data }) => {
+        if (!Array.isArray(data?.models)) throw new Error('Invalid model list. Check the backend version.');
+        setOptions(data);
+        setModel(previous => data.models.includes(previous) ? previous : '');
+        if (!data.models.length) setOptionsError('No AI provider is configured on the server.');
+      }).catch(error => {
+        if (!abort.signal.aborted) setOptionsError(requestFailure(error, 'Model list'));
+      });
+    return () => abort.abort();
+  }, [reload]);
+
+  useEffect(() => {
+    if (nativeOpacity) desktop.setWindowOpacity(settings.opacity / 100).catch(() => setNativeOpacity(false));
+  }, [settings.opacity, nativeOpacity]);
+
+  useEffect(() => () => {
+    if (desktop?.setWindowOpacity && desktop.platform === 'win32') void desktop.setWindowOpacity(1).catch(() => {});
+  }, []);
+
+  useEffect(() => {
     if (panel === 'transcript' && transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
   }, [panel, captions]);
 
@@ -199,28 +234,28 @@ export default function AssistantOverlay() {
     if ((panel !== 'settings' || tab !== 'Sound') && voice.state === 'testing') voice.stop();
   }, [panel, tab, voice.state, voice.stop]);
 
-  const errors = voice.error || notice || (panel !== 'share' && share.errorMsg);
+  const errors = voice.error || notice || voice.warning || (panel !== 'share' && share.errorMsg);
   const activity = panel === 'activity';
   const SourceIcon = settings.source === 'mic' ? Mic : settings.source === 'both' ? AudioLines : Volume2;
   const toggleListen = () => {
     if (!paused) return voice.stop();
     setNotice('');
-    if (speechEnabled === false) {
-      setNotice('Transcription needs GROQ_API_KEY or OPENAI_API_KEY on the server. Test your device in Sound.');
-      return openSound();
+    if (options?.speech === false) {
+      setNotice('Speech is unavailable. Configure Groq, OpenAI or Gemini on the updated backend. You can still test input in Settings.');
+      return;
     }
     voice.start();
   };
 
   return <div className={'cc-shell ' + (desktop ? 'cc-native' : 'cc-web')} data-theme={settings.theme}
-    style={{ '--cc-opacity': settings.opacity / 100, '--cc-size': settings.font + 'px' } as React.CSSProperties}>
+    style={{ '--cc-opacity': nativeOpacity ? 1 : settings.opacity / 100, '--cc-size': settings.font + 'px' } as React.CSSProperties}>
     <main className="cc-window">
       <header className="cc-card cc-toolbar">
         <div className="cc-brand"><span className="cc-logo"><AudioLines/></span><span>CareerCopilot</span></div>
         <GripVertical className="cc-grip"/>
         <button className="cc-listen" data-live={!paused} onClick={toggleListen} aria-label={paused ? 'Start listening' : 'Pause listening'}>
           {paused ? <Play/> : <Pause/>}
-          {paused ? 'Paused' : voice.state === 'testing' ? 'Testing' : listening ? 'Live' : 'Starting'}
+          {paused ? 'Listen' : voice.state === 'testing' ? 'Testing' : listening ? 'Live' : 'Starting'}
         </button>
         <span className="cc-time">{format(Math.floor(voice.seconds / 60))}:{format(voice.seconds % 60)}</span>
         <button className="cc-soft" onClick={capture} title="Preview screenshot (Ctrl + Enter)" aria-label="Analyze screen">
@@ -238,6 +273,9 @@ export default function AssistantOverlay() {
       </header>
 
       <section className="cc-card cc-body">
+        {!errors && optionsError && <div role="alert" className="cc-error">{optionsError}
+          <button onClick={() => setReload(value => value + 1)}>Retry</button>
+        </div>}
         {errors && <div role="alert" className="cc-error">{errors}
           <button aria-label="Dismiss" onClick={() => { voice.clearError(); setNotice(''); if (share.errorMsg) share.stopScreenShare(); }}><X/></button>
         </div>}
@@ -248,11 +286,21 @@ export default function AssistantOverlay() {
               <button aria-pressed={panel === 'transcript'} onClick={() => open('transcript')}><Captions/>Transcript{captions.length ? ' · ' + captions.length : ''}</button>
             </div>
             <div className="cc-inline">
-              {voice.busy && <small>Transcribing…</small>}
-              <button className="cc-source" onClick={openSound} title="Sound settings" aria-label="Sound settings">
-                <SourceIcon/><span>{sources[settings.source]}</span>
-                <meter aria-label="Input level" value={voice.level} max={100}/><ChevronDown/>
-              </button>
+              {voice.busy && <small role="status">Transcribing…</small>}
+              {listening && <meter aria-label="Input level" value={voice.level} max={100}/>}
+              <label className="cc-source" title="Audio source">
+                <SourceIcon/>
+                <select aria-label="Audio source" value={settings.source} disabled={voice.state === 'starting'}
+                  onChange={e => patch({ source: e.target.value as Source })}>
+                  {Object.entries(sources).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+                </select>
+                <ChevronDown/>
+              </label>
+              <label className="cc-opacity" title={'Overlay opacity ' + settings.opacity + '%'}>
+                <input aria-label="Overlay opacity" type="range" min="30" max="100" value={settings.opacity}
+                  onChange={e => patch({ opacity: Number(e.target.value) })}/>
+                <output>{settings.opacity}%</output>
+              </label>
             </div>
           </div>
 
@@ -266,7 +314,7 @@ export default function AssistantOverlay() {
             {!current ? <div className="cc-welcome">
               <div className="cc-symbol"><AudioLines/></div>
               <h1>{listening ? 'Listening to ' + sources[settings.source].toLowerCase() : 'Ready to practise?'}</h1>
-              <p>{listening ? 'Pause briefly after your question to see the transcript.' : 'Choose an audio source, type a question or analyze a screenshot.'}</p>
+              <p>{listening ? 'Pause briefly after speaking. Watch the input meter and Transcript tab.' : 'Choose an audio source and press Listen, or type a question below.'}</p>
               <div className="cc-inline">
                 <button className="cc-primary" onClick={toggleListen}>{paused ? <Play/> : <Pause/>}{paused ? 'Start listening' : 'Pause'}</button>
                 <button className="cc-outline" onClick={openSound}><Settings2/>Set up audio</button>
@@ -280,6 +328,10 @@ export default function AssistantOverlay() {
                   {current.code && <pre><code>{current.code}</code></pre>}
                   <div className="cc-row">
                     <small>{current.time}</small>
+                    {current.failed && retry.current?.id === index && <button onClick={() => {
+                      const request = retry.current;
+                      if (request) void ask(request.question, request.screenshot);
+                    }}>{retry.current.screenshot ? 'Retry screenshot' : 'Retry'}</button>}
                     <button onClick={async () => {
                       try {
                         await navigator.clipboard.writeText([current.text, current.code].filter(Boolean).join('\n\n'));
@@ -310,7 +362,7 @@ export default function AssistantOverlay() {
 
       {image && <div className="cc-card cc-preview">
         <img alt="Screenshot preview" src={image}/>
-        <span>Screenshot attached. Send to analyze with AI.</span>
+        <span>{!options?.providers && model ? 'Choose Auto for screenshots on this backend.' : 'Screenshot attached. Send to analyze with AI.'}</span>
         <button aria-label="Discard screenshot" onClick={() => setImage('')}><X/></button>
       </div>}
       <form className="cc-card cc-compose" onSubmit={e => {
@@ -326,10 +378,12 @@ export default function AssistantOverlay() {
         <button type="button" aria-label="Next answer" disabled={index >= history.length - 1} onClick={() => move(1)}><ChevronRight/></button>
         <input aria-label="Question" value={input} onChange={e => setInput(e.target.value)} maxLength={5000}
           placeholder={image ? settings.vision : 'Ask a question…'}/>
-        {!image && <select value={model} aria-label="Answer model" title="Answer model" onChange={e => setModel(e.target.value)}>
+        <select value={model} aria-label="Answer model" title="Answer model" onChange={e => setModel(e.target.value)}>
           <option value="">Auto</option>
-          {models.map(name => <option key={name}>{name}</option>)}
-        </select>}
+          {choices.map(({ id, label, model: value }) => <option key={id} disabled={!value} value={value || 'off-' + id}>
+            {label}{value ? '' : options ? ' · not configured' : optionsError ? ' · unavailable' : ' · checking'}
+          </option>)}
+        </select>
         <button type="submit" className="cc-primary" aria-label="Send" disabled={!input.trim() && !image}><ArrowUp/></button>
       </form>
     </main>

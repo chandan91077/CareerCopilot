@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { readFileSync } from 'node:fs';
 
-function simulate(pauseMs = 1000) {
+function simulate(pauseMs = 1000, threshold) {
   const audio = [];
   let Processor;
   class AudioWorkletProcessor {
@@ -14,10 +14,10 @@ function simulate(pauseMs = 1000) {
     AudioWorkletProcessor, sampleRate: 16000,
     registerProcessor: (_, Type) => { Processor = Type; },
   });
-  const worker = new Processor({ processorOptions: { pauseMs } });
+  const worker = new Processor({ processorOptions: { pauseMs, threshold } });
   function feed(ms, level = 0) {
     const block = new Float32Array(128).fill(level);
-    for (let i = 0; i < ms; i += 8) worker.process([[block]]);
+    for (let i = 0; i < ms; i += 8) worker.process(level === null ? [[]] : [[block]]);
   }
   return { audio, feed };
 }
@@ -57,4 +57,21 @@ test('pause immediately following a full buffer still finalizes the transcript',
   feed(14744, 0.12);
   feed(1200);
   assert.deepEqual(audio.map(item => item.final), [false, true]);
+});
+
+test('quiet system playback followed by empty loopback blocks finalizes speech', () => {
+  const { audio, feed } = simulate(1000, 0.0015);
+  feed(600, 0.002);
+  feed(1300, null);
+  assert.equal(audio.length, 1);
+  assert.equal(audio[0].final, true);
+  assert.ok(audio[0].samples.some(sample => sample > 0));
+});
+
+test('idle loopback and low background noise do not create requests', () => {
+  const { audio, feed } = simulate(1000, 0.0015);
+  feed(5000, null);
+  feed(1800, 0.0003);
+  feed(1500, null);
+  assert.equal(audio.length, 0);
 });
