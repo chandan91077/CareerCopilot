@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { 
-  Tv, 
+import { Link } from 'react-router-dom';
+import {
+  ArrowLeft, Tv,
   Lock, 
   KeyRound, 
   LogIn, 
@@ -171,38 +172,20 @@ export default function ScreenShareViewer() {
   };
 
   return (
-    <div className="max-w-6xl mx-auto space-y-8">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800/80 pb-6">
-        <div>
-          <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white flex items-center gap-3">
-            <Tv className="w-8 h-8 text-indigo-500" />
-            Join Screen Sharing Session
-          </h1>
-          <p className="text-slate-500 dark:text-slate-400 mt-1">
-            Enter the authorized candidate Session ID and Temporary Password to watch the shared screen. The presenter decides whether to grant control.
-          </p>
-        </div>
-
-        <div>{renderStatusBadge(status)}</div>
+    <div className="h-screen overflow-y-auto bg-slate-950 text-white p-4 space-y-4 dark">
+      <div className="flex items-center gap-4">
+        <Link to="/assistant?share=1" className="flex items-center gap-2 text-sm hover:underline">
+          <ArrowLeft size={16}/>{isConnected ? 'Leave session' : 'Back to Share'}
+        </Link>
+        <h1 className="flex-1 text-center font-semibold flex items-center justify-center gap-2"
+          style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}><Tv size={18}/>Watch Stream</h1>
+        {renderStatusBadge(status)}
       </div>
 
-      {/* Main Container */}
       {!isConnected ? (
         <div className="max-w-md mx-auto">
-          <div className="bg-white dark:bg-dark-900 border border-slate-200 dark:border-slate-800/80 rounded-2xl p-8 shadow-2xl space-y-6">
-            <div className="text-center space-y-2">
-              <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center mx-auto text-indigo-600 dark:text-indigo-400">
-                <Lock className="w-6 h-6" />
-              </div>
-              <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-                Session Credentials
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Credentials are provided directly by the candidate.
-              </p>
-            </div>
-
+          <div className="bg-dark-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <p className="text-sm text-slate-300">Enter the session ID and temporary password from the presenter.</p>
             {errorMsg && (
               <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 flex items-start gap-3 text-xs">
                 <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
@@ -213,7 +196,7 @@ export default function ScreenShareViewer() {
               </div>
             )}
 
-            <form onSubmit={handleConnect} className="space-y-5">
+            <form onSubmit={handleConnect} className="space-y-3">
               {/* Session ID Input */}
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">

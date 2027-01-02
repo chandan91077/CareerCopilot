@@ -12,7 +12,7 @@
     "package.json",
     "assets/**/*",
     {
-      "from": "../client/dist",
+      "from": "../client/dist-desktop",
       "to": "dist",
       "filter": ["**/*"]
     }

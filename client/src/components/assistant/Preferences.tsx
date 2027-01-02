@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AudioLines, SlidersHorizontal, UserRound, Languages, Keyboard, Scan, RotateCcw } from 'lucide-react';
+import api from '../../services/api';
 import { SoundOptions, sources } from '../../services/voice';
 import { AnswerLength, answerLengths, lengthGuidance, readAnswerLength } from '../../services/answerLength';
 import type { useVoice } from '../../services/useVoice';
@@ -46,10 +47,46 @@ interface Props {
   patch: (values: Partial<Preferences>) => void;
   voice: ReturnType<typeof useVoice>;
   resume: string;
+  setResume: (name: string) => void;
   groqSpeech: boolean;
 }
 
-export function PreferencesPanel({ tab, selectTab, settings: s, patch, voice, resume, groqSpeech }: Props) {
+function ResumeUpload({ onUploaded }: { onUploaded: (name: string) => void }) {
+  const [file, setFile] = useState<File>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function upload(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!file || busy) return;
+    if (file.size > 5 * 1024 * 1024) { setError('Choose a file up to 5 MB.'); return; }
+    const form = event.currentTarget;
+    const body = new FormData();
+    body.append('resume', file);
+    setBusy(true);
+    setError('');
+    try {
+      const { data } = await api.post('/resume/upload', body, { timeout: 75000 });
+      if (typeof data?.resume?.originalName !== 'string') throw new Error();
+      onUploaded(data.resume.originalName);
+      setFile(undefined);
+      form.reset();
+    } catch (err: any) {
+      const message = err.response?.data?.message;
+      setError(typeof message === 'string' ? message : 'Could not upload this résumé. Try again.');
+    } finally { setBusy(false); }
+  }
+  return <form onSubmit={upload}>
+    <p className="cc-hint">Upload a PDF or TXT file up to 5 MB for analysis and storage in your account.</p>
+    <div className="cc-row">
+      <input aria-label="Choose résumé" type="file" accept=".pdf,.txt" disabled={busy}
+        onChange={e => { setFile(e.target.files?.[0]); setError(''); }}/>
+      <button className="cc-primary" disabled={!file || busy}>{busy ? 'Uploading…' : 'Upload résumé'}</button>
+    </div>
+    {error && <p role="alert">{error}</p>}
+  </form>;
+}
+
+export function PreferencesPanel({ tab, selectTab, settings: s, patch, voice, resume, setResume, groqSpeech }: Props) {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   useEffect(() => {
     if (tab !== 'Sound' || !navigator.mediaDevices?.enumerateDevices) return;
@@ -91,7 +128,7 @@ export function PreferencesPanel({ tab, selectTab, settings: s, patch, voice, re
             '': 'Default microphone',
             ...(s.device && !devices.some(d => d.deviceId === s.device) ? { [s.device]: 'Saved microphone (unavailable)' } : {}),
             ...Object.fromEntries(devices.map((d, i) => [d.deviceId, d.label || 'Microphone ' + (i + 1)])),
-          }) : <p className="cc-hint">Windows captures speaker output. In a browser, choose a tab or screen and enable audio.</p>}
+          }) : <p className="cc-hint">Windows captures audio playing through your selected output device.</p>}
         </div>
         <div className="cc-row cc-test">
           <button className="cc-soft" onClick={() => voice.state === 'paused' ? voice.start(true) : voice.pause()}>
@@ -112,7 +149,8 @@ export function PreferencesPanel({ tab, selectTab, settings: s, patch, voice, re
           placeholder="Focus on my projects and use examples from my experience."
           onChange={event => patch({ instructions: event.target.value })}/></label>
         <label className="cc-check"><input type="checkbox" checked={s.useResume} onChange={e => patch({ useResume: e.target.checked })}/>
-          Use my latest résumé · {resume || 'Upload a résumé on the dashboard'}</label>
+          Use my latest résumé · {resume || 'No résumé uploaded'}</label>
+        <ResumeUpload onUploaded={setResume}/>
       </>}
       {tab === 'Style' && <>
         <div className="cc-two">

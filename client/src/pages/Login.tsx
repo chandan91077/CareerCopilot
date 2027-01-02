@@ -48,12 +48,7 @@ export default function Login() {
         }
       }
 
-      const isElectron = !!(window as any).electronAPI;
-      if (isElectron) {
-        navigate('/assistant');
-      } else {
-        navigate('/dashboard');
-      }
+      navigate('/dashboard', { replace: true });
     } catch (err: any) {
       setError(err.response?.data?.message || 'Login failed. Please check your credentials.');
     } finally {

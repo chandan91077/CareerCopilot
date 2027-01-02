@@ -234,7 +234,7 @@ export default function AssistantOverlay() {
 
   useEffect(() => {
     const abort = new AbortController();
-    api.get('/resume/latest', { signal: abort.signal }).then(({ data }) => setResume(data.originalName)).catch(() => {});
+    api.get('/resume/latest', { signal: abort.signal }).then(({ data }) => setResume(current => current || (typeof data?.originalName === 'string' ? data.originalName : ''))).catch(() => {});
     desktop?.onScreenCapture(showImage);
     desktop?.onNavigatePrev(() => move(-1));
     desktop?.onNavigateNext(() => move(1));
@@ -405,7 +405,7 @@ export default function AssistantOverlay() {
             {activity && (history.length > 0 || captions.length > 0) && <button className="cc-muted" onClick={clearSession}><Trash2/>Clear session</button>}
             <button aria-label="Close panel" onClick={() => open('assistant')}><X/></button>
           </div>
-          {panel === 'settings' ? <PreferencesPanel {...{ tab, settings, patch, voice, resume }} groqSpeech={!!options?.groqSpeech} selectTab={setTab}/> :
+          {panel === 'settings' ? <PreferencesPanel {...{ tab, settings, patch, voice, resume, setResume }} groqSpeech={!!options?.groqSpeech} selectTab={setTab}/> :
             panel === 'share' ? <SharePanel share={share}/> :
               <div className="cc-scroll">
                 {!history.length && <p className="cc-hint">Questions and answers for this session will appear here.</p>}

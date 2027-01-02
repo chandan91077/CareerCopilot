@@ -19,15 +19,19 @@ test('signalling requires a ticket, pairs one viewer and closes both peers on st
   setupScreenShareSocket(sockets);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const connect = role => {
+  const desktop = { Origin: 'http://127.0.0.1:58291', 'User-Agent': 'Electron/29.2.0' };
+  const connect = (role, extraHeaders = desktop) => {
     const client = io('http://127.0.0.1:' + server.address().port + '/screen-share', {
       auth: { ticket: role ? issueShareTicket(id, role, expiresAt) : undefined },
-      reconnection: false, forceNew: true,
+      extraHeaders, reconnection: false, forceNew: true,
     });
     t.after(() => client.disconnect());
     return client;
   };
   t.after(() => { endCall(id); sockets.close(); });
+  const web = connect('viewer', { Origin: 'https://portal.example', 'User-Agent': 'Chrome/131.0' });
+  const [denied] = await once(web, 'connect_error');
+  assert.match(denied.message, /Windows/);
   const [error] = await once(connect(), 'connect_error');
   assert.match(error.message, /join/);
   const host = connect('host');

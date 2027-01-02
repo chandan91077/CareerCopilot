@@ -1,12 +1,12 @@
 # CareerCopilot - AI Interview & Coding Preparation Platform
 
-CareerCopilot is a full-stack, monorepo platform designed to help candidates practice interviews, audit resumes against Job Descriptions, solve algorithm tasks using an integrated code sandbox editor, practice STAR behavioral questions, and review detailed grading reports.
+Use the website to create an account, manage your profile and download the Windows installer. Authorized administrators can open `/admin`. Questions, microphone and system audio, screen analysis, sharing and watching a stream run in the Windows app.
 
 ## How It Works (High Level)
 
 The platform is split into four main parts:
 
-1. `client/` (candidate web app)
+1. `client/` (web portal and separate desktop renderer)
 2. `admin/` (admin dashboard)
 3. `server/` (Express + MongoDB API)
 4. `desktop/` (Electron shell/overlay)
@@ -15,7 +15,7 @@ Core runtime flow:
 
 1. User logs in on the client app (`/api/auth`).
 2. JWT token is stored in localStorage and sent in `Authorization: Bearer <token>` for protected API calls.
-3. User uploads resume (`/api/resume/upload`), server parses PDF text, then OpenAI analyzes and stores summary/skills.
+3. In the Windows app under **Settings → Persona**, the user can upload a résumé (`/api/resume/upload`), server parses PDF text, then OpenAI analyzes and stores summary/skills.
 4. User uses practice modules (interview, behavioral, coding, assistant overlay), which call API routes and receive AI feedback.
 5. Results are saved in MongoDB (`Interview`, `CodingSession`, `Resume`, etc.) and shown back in UI.
 
@@ -86,8 +86,8 @@ Request paths:
 
 Flow:
 
-1. Open **AI Assistant** on the dashboard or launch the desktop app. Use the source menu beside **Transcript** to select **Microphone**, **System audio** or **Mic + system audio**. The slider next to it adjusts the whole overlay from 30% to 100% opacity.
-2. Use **Settings → Sound → Test input** for a local meter check. Stop the test before starting live transcription. In a browser, choose a tab or screen and enable audio. On Windows, play speech on the active output. A headset helps avoid echo.
+1. Launch the Windows app and sign in. Use the source menu beside **Transcript** to select **Microphone**, **System audio** or **Mic + system audio**. The slider next to it adjusts the whole overlay from 30% to 100% opacity.
+2. Use **Settings → Sound → Test input** for a local meter check. Stop the test before starting live transcription. On Windows, play speech on the active output. A headset helps avoid echo.
 3. With everyone's permission, press **Listen** and check for **Live**. Play a spoken question and allow a short pause. The green meter shows input. **Transcript** shows recognized words. **Settings → Speech** controls automatic answers. Switching sources during a live session restarts capture on the selected source. Changing the microphone device, language or pause length stops capture.
 4. **Analyze** or **Ctrl + Enter** previews one screenshot. Choose a model and press **Send** to upload that image or **Esc** to discard it. If analysis fails, **Retry screenshot** resends the same capture using the current model. The most recent failed request is kept in memory until the next question or session reset. Sharing and listening have separate stop controls. Hiding the overlay keeps both running.
 
@@ -96,7 +96,7 @@ Flow:
 - Choose **Microphone**, select your input device in **Settings → Sound** and check the input meter. Under **Speech**, choose **English** for short English questions or **Auto-detect** if you switch languages. Edit **Technical terms** for names and acronyms. This list accompanies audio sent to the transcription provider for this session.
 - With Groq configured, **Higher accuracy** opts into the full Whisper V3 model. It can cost more than the default Turbo model.
 - Turn off **Answer spoken questions automatically** to check and correct the transcript in the question box before sending. Use **Transcript → Edit and ask** for another phrase. With automatic answers enabled, use **Edit question** on a spoken answer to correct and resubmit it.
-- **Pause** stops audio capture and finishes transcribing the last recorded phrase. Clearing the session cancels pending requests. The top-left **×** opens a quit confirmation on desktop or returns to the dashboard in a browser. **−** hides the desktop app while the session continues.
+- **Pause** stops audio capture and finishes transcribing the last recorded phrase. Clearing the session cancels pending requests. The top-left **×** opens a quit confirmation. **−** hides the desktop app while the session continues.
 - **Copy code** copies just that snippet, including indentation, without the explanation or Markdown fences.
 
 ### Interview answer length
@@ -124,13 +124,13 @@ Configure keys on the backend only. On Render, use the service's **Environment**
 
 ### Audio troubleshooting
 
-- If the meter stays flat, check the selected input and Windows **Privacy & security → Microphone → Let desktop apps access your microphone**. For system sound, play audio on your output device. In the browser, reselect a tab with audio if no track is returned.
+- If the meter stays flat, check the selected input and Windows **Privacy & security → Microphone → Let desktop apps access your microphone**. For system sound, play audio on your output device.
 - A moving meter with a transcription error indicates that capture is working. Check the API URL, provider key, quota and server connection. The local input test does not call the provider.
 - During browser development, Vite proxies `/api` and `/socket.io` to port 5000. Production builds use `VITE_API_URL` or the existing hosted API. For a local Windows build, run `$env:VITE_API_URL="http://127.0.0.1:5000"` in PowerShell before building the client. Rebuild the desktop installer after changes to the client or Electron.
 
 ### Screen sharing
 
-- Use **Share**, select one source, then start sharing. Give the session ID and temporary password privately to one signed-in viewer using **Watch Stream**. The session expires in 60 minutes. Stop sharing to end it earlier. The stream is video only. Windows remote control requires the presenter to grant it per viewer. It controls the entire desktop, so leave it off unless you trust the viewer.
+- In the Windows app, use **Share**, select one source, then start sharing. Give the session ID and temporary password privately to one signed-in viewer using **Share → Watch Stream** in their Windows app. The session expires in 60 minutes. Stop sharing to end it earlier. The stream is video only. Windows remote control requires the presenter to grant it per viewer. It controls the entire desktop, so leave it off unless you trust the viewer.
 - Deploy the updated server, client and desktop build together. The signalling server issues session tickets after authentication. Use one server process for this in-memory signalling implementation. Proxy WebSocket and polling requests at `/socket.io/`.
 - For networks that block direct WebRTC connectivity, configure `TURN_URLS` (comma-separated TURN URLs) and `TURN_SECRET` on the server for a coturn REST relay. Keep the shared secret out of the client. Without a relay the app attempts direct connectivity using STUN.
 - Set a private, stable `JWT_SECRET` before deployment. With no secret the server generates a temporary one and users must sign in again after a restart. Docker Compose reads the server settings from the shell or root `.env`.
@@ -145,7 +145,7 @@ npm --prefix client run build
 node --test client/tests/*.mjs server/tests/*.cjs desktop/*.test.js
 ```
 
-On a Windows device, check the meter for all three modes separately. Start a share in another signed-in browser, pause and resume audio, disconnect the viewer and rejoin, then stop the share. Check that sharing stops on the viewer and that live captions stop on pause.
+On a Windows device, check the meter for all three modes separately. Start a share and use a second signed-in Windows app as the viewer, pause and resume audio, disconnect the viewer and rejoin, then stop the share. Check that sharing stops on the viewer and that live captions stop on pause.
 
 ## Current Wiring Status
 
@@ -220,7 +220,14 @@ npm install
 npm run dev
 ```
 
-_Port mapping: Client dashboard mounts on port `5173`._
+The web dashboard runs on port 5173. Use `npm run dev` for the website and `npm --prefix ../desktop run electron` for the desktop app. The Electron launcher starts Vite in desktop mode on a free local port.
+
+### Web and desktop deployment
+
+- On Vercel, use root `client`, build command `npm run build` and output `dist`. Keep the SPA rewrite for bookmarked routes such as `/admin/users`. Old links to `/assistant`, `/screen-share` and `/screen-share/view` return to the dashboard or sign-in. The web build excludes the live tools.
+- On Render, use root `server`, build command `npm ci && npm run build` and start command `npm start`. A stale API or an HTML response from a misconfigured API URL can cause the admin panel to show a retry message. Check `VITE_API_URL` and the server build, then retry.
+- Set `VITE_DESKTOP_DOWNLOAD_URL` before building the website to override the default GitHub Releases download. Publish the rebuilt installer with the asset name `CareerCopilotSetup.exe` in the latest release before directing users to it.
+- The assistant routes, sharing routes and signalling namespace check for a local Electron renderer. This blocks ordinary browser clients, including cached web builds. Origin and user-agent headers can be imitated. Keep the account checks and session tickets enabled. A reverse proxy must preserve these headers.
 
 ### 3. Admin dashboard and user management
 
@@ -304,13 +311,12 @@ Close CareerCopilot. In Windows PowerShell, run these commands one at a time fro
 ```powershell
 $env:VITE_API_URL = "https://careercopilot-hu7q.onrender.com"
 npm --prefix client ci
-npm --prefix client run build
 npm --prefix desktop ci
 npm --prefix desktop run dist
 Get-Item .\desktop\release\CareerCopilotSetup.exe
 ```
 
-Stop if any command fails. The Windows NSIS installer bundles `client/dist`. Rebuild the client whenever you change the interface or API origin. The installed app serves its own UI without a separate Vite process. It still needs the deployed backend for sign-in and AI features.
+Stop if any command fails. The `predist` script runs `npm --prefix client run build:desktop` from the project root automatically. Electron Builder bundles `client/dist-desktop` into the Windows NSIS installer. Rebuild the installer after changing the interface or API origin. The installed app serves its own UI without a separate Vite process. It still needs the deployed backend for sign-in and AI features.
 
 The existing `postdist` step also replaces the **local** copy at `server/public/downloads/CareerCopilotSetup.exe`. Building the installer does not deploy the server or website.
 
@@ -338,4 +344,4 @@ Access points:
 2. **Execute**: Double-click `CareerCopilotSetup.exe` to trigger NSIS installation.
 3. **Accept**: Approve license arrangements and select target folder paths (creates Desktop & Start menu shortcuts automatically).
 4. **Launch**: Launch CareerCopilot from shortcuts.
-5. **Practice**: Set up candidate profiles, sync PDF resumes, start mock voice interviews, and solve algorithm sheets!
+5. Sign in with your web account. Try a typed question or use **Settings → Sound** to test your audio.

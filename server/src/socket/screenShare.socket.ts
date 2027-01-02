@@ -1,3 +1,4 @@
+import { desktopMessage, isDesktopRenderer } from '../middleware/desktop.middleware';
 import { randomBytes } from 'crypto';
 import jwt from 'jsonwebtoken';
 import { Server, Socket } from 'socket.io';
@@ -33,6 +34,7 @@ export function endPreviousCalls(owner: string, except: string) {
 export function setupScreenShareSocket(io: Server) {
   const share = io.of('/screen-share');
   share.use(async (socket, next) => {
+    if (!isDesktopRenderer(socket.handshake.headers)) return next(new Error(desktopMessage));
     try {
       const { sessionId, role } = jwt.verify(socket.handshake.auth.ticket, ticketKey) as jwt.JwtPayload;
       const session = await ScreenShareService.getSession(sessionId);

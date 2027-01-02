@@ -7,15 +7,20 @@ import Login from './pages/Login';
 import Register from './pages/Register';
 import ForgotPassword from './pages/ForgotPassword';
 import Dashboard from './pages/Dashboard';
-import AssistantOverlay from './pages/AssistantOverlay';
-import Subscription from './pages/Subscription';
 import Settings from './pages/Settings';
-import ScreenShareViewer from './pages/ScreenShareViewer';
 
 import AdminLayout, { AdminActivity } from './pages/admin/AdminLayout';
 import AdminDashboard from './pages/admin/AdminDashboard';
 import AdminUserMgmt from './pages/admin/AdminUserMgmt';
 import AdminPrompts from './pages/admin/AdminPrompts';
+
+// Keep capture, signalling and assistant code out of the production website.
+// A browser visiting the local renderer also needs to pass the preload check.
+const desktop = import.meta.env.MODE === 'desktop' && (window as any).electronAPI;
+const AssistantOverlay = import.meta.env.MODE === 'desktop'
+  ? React.lazy(() => import('./pages/AssistantOverlay')) : null;
+const ScreenShareViewer = import.meta.env.MODE === 'desktop'
+  ? React.lazy(() => import('./pages/ScreenShareViewer')) : null;
 
 // Private Route Guard
 interface PrivateRouteProps {
@@ -28,7 +33,6 @@ const PrivateRoute = ({ children }: PrivateRouteProps) => {
 };
 
 export default function App() {
-  const desktop = (window as any).electronAPI;
   const [sessionReady, setSessionReady] = React.useState(!desktop);
 
   // Resolve the saved desktop session before PrivateRoute decides whether
@@ -69,49 +73,24 @@ export default function App() {
         <Route path="/register" element={<Register />} />
         <Route path="/forgot-password" element={<ForgotPassword />} />
 
-        {/* Private Dashboard Module Routes */}
-        <Route
-          path="/dashboard"
-          element={desktop ? <Navigate to="/assistant" replace /> :
-            <PrivateRoute>
-              <DashboardLayout>
-                <Dashboard />
-              </DashboardLayout>
-            </PrivateRoute>
-          }
-        />
-        <Route
-          path="/assistant"
-          element={
-            <PrivateRoute>
-              <AssistantOverlay />
-            </PrivateRoute>
-          }
-        />
-        <Route
-          path="/subscription"
-          element={
-            <PrivateRoute>
-              <DashboardLayout>
-                <Subscription />
-              </DashboardLayout>
-            </PrivateRoute>
-          }
-        />
-        <Route
-          path="/screen-share"
-          element={<Navigate to="/assistant?share=1" replace />}
-        />
-        <Route
-          path="/screen-share/view"
-          element={
-            <PrivateRoute>
-              <DashboardLayout>
-                <ScreenShareViewer />
-              </DashboardLayout>
-            </PrivateRoute>
-          }
-        />
+        {desktop && AssistantOverlay && ScreenShareViewer ? <>
+          <Route path="/assistant" element={
+            <PrivateRoute><React.Suspense fallback={null}><AssistantOverlay /></React.Suspense></PrivateRoute>
+          } />
+          <Route path="/screen-share" element={<Navigate to="/assistant?share=1" replace />} />
+          <Route path="/screen-share/view" element={
+            <PrivateRoute><React.Suspense fallback={null}><ScreenShareViewer /></React.Suspense></PrivateRoute>
+          } />
+          <Route path="/dashboard" element={<Navigate to="/assistant" replace />} />
+        </> : <>
+          <Route path="/dashboard" element={
+            <PrivateRoute><DashboardLayout><Dashboard /></DashboardLayout></PrivateRoute>
+          } />
+          {/* Accept returns from an existing checkout without exposing a checkout page. */}
+          <Route path="/subscription" element={
+            <PrivateRoute><DashboardLayout><Dashboard paymentReturn /></DashboardLayout></PrivateRoute>
+          } />
+        </>}
         <Route path="/settings" element={
           <PrivateRoute>
             <DashboardLayout><Settings/></DashboardLayout>
