@@ -4,6 +4,7 @@ jspm_packages/
 
 # Build distributions
 dist/
+dist-desktop/
 build/
 release/
 out/

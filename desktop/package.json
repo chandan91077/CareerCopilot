@@ -5,6 +5,7 @@
   "main": "main.js",
   "scripts": {
     "electron": "node ../client/desktop-dev.mjs",
+    "predist": "npm --prefix ../client run build:desktop",
     "dist": "electron-builder --win",
     "postdist": "powershell -Command \"New-Item -ItemType Directory -Force -Path ../server/public/downloads; Copy-Item release/CareerCopilotSetup.exe -Destination ../server/public/downloads/CareerCopilotSetup.exe -Force\""
   },

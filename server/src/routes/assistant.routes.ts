@@ -1,3 +1,4 @@
+import { desktopOnly } from '../middleware/desktop.middleware';
 import { Router, Response } from 'express';
 import multer from 'multer';
 import OpenAI from 'openai';
@@ -11,18 +12,19 @@ const upload = multer({
 });
 
 const router = Router();
+router.use(authMiddleware, desktopOnly);
 
 function reportFailure(res: Response, error: unknown) {
   if (error instanceof AssistantError) return res.status(error.status).json({ message: error.message });
   return res.status(502).json({ message: 'The assistant could not complete this request. Check the server logs.' });
 }
 
-router.get('/options', authMiddleware, (_req, res) => {
+router.get('/options', (_req, res) => {
   res.set('Cache-Control', 'no-store').json(assistantOptions());
 });
 
 // GET /assistant/groq-models - List live active models from Groq
-router.get('/groq-models', authMiddleware, async (req: AuthRequest, res: Response) => {
+router.get('/groq-models', async (req: AuthRequest, res: Response) => {
   try {
     const groqKey = process.env.GROQ_API_KEY || process.env.GROK_API_KEY;
     if (!groqKey) return res.json({ success: false, message: 'No GROQ_API_KEY found in server env' });
@@ -50,7 +52,7 @@ async function background(req: AuthRequest) {
   }
 }
 
-router.post('/analyze-screen', authMiddleware, async (req: AuthRequest, res: Response) => {
+router.post('/analyze-screen', async (req: AuthRequest, res: Response) => {
   const { image, userInstruction, model, answerLength } = req.body;
   if (typeof image !== 'string' ||
       !/^(?:(?:data:image\/png;base64,)?iVBORw0KGgo|data:image\/jpeg;base64,\/9j\/)/.test(image)) {
@@ -64,7 +66,7 @@ router.post('/analyze-screen', authMiddleware, async (req: AuthRequest, res: Res
   } catch (error) { reportFailure(res, error); }
 });
 
-router.post('/ask', authMiddleware, async (req: AuthRequest, res: Response) => {
+router.post('/ask', async (req: AuthRequest, res: Response) => {
   const { question, model, answerLength } = req.body;
   if (typeof question !== 'string' || !question.trim()) {
     return res.status(400).json({ message: 'Question is required' });
@@ -75,7 +77,7 @@ router.post('/ask', authMiddleware, async (req: AuthRequest, res: Response) => {
   } catch (error) { reportFailure(res, error); }
 });
 
-router.post('/transcribe', authMiddleware, upload.single('audio'), async (req: AuthRequest, res: Response) => {
+router.post('/transcribe', upload.single('audio'), async (req: AuthRequest, res: Response) => {
   if (!req.file?.size) return res.status(400).json({ message: 'No audio file uploaded.' });
   const language = req.body.language || 'auto';
   if (!['auto', 'en', 'hi'].includes(language)) return res.status(400).json({ message: 'Unsupported speech language.' });

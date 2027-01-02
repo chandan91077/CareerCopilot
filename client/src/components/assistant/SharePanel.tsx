@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, MonitorUp, Square } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Check, Copy, MonitorUp, Square, Tv } from 'lucide-react';
 import type { useScreenShare } from '../../services/useScreenShare';
 
 export function SharePanel({ share }: { share: ReturnType<typeof useScreenShare> }) {
@@ -54,7 +55,10 @@ export function SharePanel({ share }: { share: ReturnType<typeof useScreenShare>
         Allow this viewer to control my mouse and keyboard across the desktop
       </label>}
     </> : <>
-      <strong>Share a window or display</strong>
+      <div className="cc-row">
+        <strong>Share a window or display</strong>
+        <Link to="/screen-share/view" className="inline-flex items-center gap-2 hover:underline"><Tv size={16}/>Watch Stream</Link>
+      </div>
       <p className="cc-hint">The viewer gets video only. Your microphone and system audio stay separate. A session lasts up to 60 minutes.</p>
       {desktop && <label>Source
         <select value={selected} onChange={e => setSelected(e.target.value)}>

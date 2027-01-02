@@ -40,11 +40,13 @@ async function fixture(t) {
   const app = express();
   app.use(express.json());
   for (const name of ['admin', 'auth', 'assistant', 'payment']) app.use('/' + name, require('../dist/routes/' + name + '.routes').default);
+  app.use('/screen-share', require('../dist/routes/screenShare.routes').default);
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
-  function request(id, path, data, version = 0) {
-    const headers = { 'Content-Type': 'application/json' };
+  const desktop = { Origin: 'http://127.0.0.1:58291', 'User-Agent': 'Chrome/122.0 Electron/29.2.0' };
+  function request(id, path, data, version = 0, client = desktop) {
+    const headers = { 'Content-Type': 'application/json', ...client };
     if (id) headers.Authorization = 'Bearer ' + jwt.sign({ id, version, kind: 'access' }, accessKey, { expiresIn: 60 });
     return fetch('http://127.0.0.1:' + server.address().port + path, {
       headers, method: data ? (path.startsWith('/admin') ? 'PUT' : 'POST') : 'GET', body: JSON.stringify(data),
@@ -249,4 +251,23 @@ test('directory filters keep the archive separate and only allow supported sort 
   assert.equal((await request(admin, '/admin/users?status=archived&sort=unknown')).status, 200);
   assert.deepEqual(filter, { archived: true });
   assert.deepEqual(order, { createdAt: -1, _id: -1 });
+});
+
+test('browser sessions keep admin access but cannot use desktop endpoints', async t => {
+  const { request } = await fixture(t);
+  const browser = { Origin: 'https://portal.example', 'User-Agent': 'Chrome/131.0' };
+  assert.equal((await request(admin, '/admin/session', undefined, 0, browser)).status, 200);
+  for (const path of ['/assistant/ask', '/assistant/transcribe', '/assistant/analyze-screen',
+      '/screen-share/create', '/screen-share/join', '/screen-share/stop']) {
+    const response = await request(user, path, {}, 0, browser);
+    assert.equal(response.status, 403, path);
+    assert.match((await response.json()).message, /Windows/);
+  }
+  const local = { Origin: 'http://127.0.0.1:5174', 'User-Agent': 'Electron/29.2.0' };
+  const options = async headers => (await request(user, '/assistant/options', undefined, 0, headers)).status;
+  assert.equal(await options(local), 200);
+  assert.equal(await options({ ...local, Origin: browser.Origin }), 403);
+  assert.equal(await options({ ...browser, Origin: local.Origin }), 403);
+  assert.equal(await options({}), 403);
+  assert.equal((await request(user, '/screen-share/active', undefined, 0, browser)).status, 403);
 });

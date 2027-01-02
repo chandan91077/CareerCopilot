@@ -1,24 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
-import { 
-  LayoutDashboard, 
-  FileText, 
-  Mic, 
-  Code, 
-  Heart, 
-  History, 
-  CreditCard, 
-  Settings, 
-  ShieldAlert, 
-  LogOut, 
-  Sun, 
-  Moon, 
-  Menu, 
-  X,
-  User,
-  Monitor,
-  Tv
-} from 'lucide-react';
+import { Download, LayoutDashboard, Settings, ShieldAlert, LogOut, Sun, Moon, Menu, X } from 'lucide-react';
+import { getDesktopDownloadUrl } from '../../services/api';
 
 interface DashboardLayoutProps {
   children: React.ReactNode;
@@ -33,9 +16,11 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
       (!localStorage.getItem('theme') && window.matchMedia('(prefers-color-scheme: dark)').matches);
   });
 
-  const rawUser = localStorage.getItem('user');
-  const user = rawUser ? JSON.parse(rawUser) : null;
-  const profileName = user ? user.email.split('@')[0] : 'User';
+  let user;
+  try { user = JSON.parse(localStorage.getItem('user') || 'null'); }
+  catch { /* An older cached profile may be unreadable. */ }
+  const email = typeof user?.email === 'string' ? user.email : '';
+  const profileName = email.split('@')[0] || 'User';
 
   useEffect(() => {
     if (isDarkMode) {
@@ -56,12 +41,14 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
 
   const navItems = [
     { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard },
-    { name: 'AI Assistant', path: '/assistant', icon: Mic },
-    { name: 'Share Screen', path: '/screen-share', icon: Monitor },
-    { name: 'Watch Stream', path: '/screen-share/view', icon: Tv },
-    { name: 'Subscription', path: '/subscription', icon: CreditCard },
     { name: 'Settings', path: '/settings', icon: Settings },
   ];
+
+  const download = <a href={getDesktopDownloadUrl()} download="CareerCopilotSetup.exe"
+    onClick={() => setIsMobileMenuOpen(false)}
+    className="flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-dark-800">
+    <Download className="w-5 h-5 text-slate-400" />Download EXE
+  </a>;
 
   // If user is admin, add Admin link
   if (user && user.role === 'admin') {
@@ -100,6 +87,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
               </Link>
             );
           })}
+          {download}
         </nav>
 
         {/* User Card */}
@@ -110,9 +98,9 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
             </div>
             <div className="flex-1 min-w-0">
               <p className="text-sm font-semibold truncate capitalize text-slate-800 dark:text-slate-200">{profileName}</p>
-              <p className="text-xs text-slate-400 truncate">{user?.email}</p>
+              <p className="text-xs text-slate-400 truncate">{email}</p>
             </div>
-            <button
+            <button aria-label="Toggle theme"
               onClick={() => setIsDarkMode(!isDarkMode)}
               className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-dark-800 dark:hover:bg-dark-700 text-slate-600 dark:text-slate-300 transition-colors"
             >
@@ -136,13 +124,13 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
             CareerCopilot
           </span>
           <div className="flex items-center gap-3">
-            <button
+            <button aria-label="Toggle theme"
               onClick={() => setIsDarkMode(!isDarkMode)}
               className="p-2 rounded-lg bg-slate-100 dark:bg-dark-800 text-slate-600 dark:text-slate-300"
             >
               {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
-            <button
+            <button aria-label="Toggle navigation" aria-expanded={isMobileMenuOpen}
               onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
               className="p-2 rounded-lg bg-slate-100 dark:bg-dark-800 text-slate-600 dark:text-slate-300"
             >
@@ -186,6 +174,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
                     </Link>
                   );
                 })}
+                {download}
               </div>
 
               <div className="pt-6 border-t border-slate-200 dark:border-slate-800/60">
