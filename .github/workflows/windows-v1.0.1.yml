@@ -1,0 +1,56 @@
+name: Publish CareerCopilot for Windows v1.0.1
+on:
+  push:
+    branches: ['release/windows-v1.0.1']
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm --prefix client ci --no-audit --no-fund
+      - run: npm --prefix desktop ci --no-audit --no-fund
+      - run: node --test desktop/media.test.js desktop/startup.test.js
+      - name: Build the Windows x64 installer
+        env:
+          VITE_API_URL: https://careercopilot-hu7q.onrender.com
+        run: npm --prefix desktop run dist -- --x64 --publish never
+      - name: Check the packaged desktop renderer and native module
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          @'
+          const assert = require('node:assert/strict');
+          const asar = require('@electron/asar');
+          const archive = 'release/win-unpacked/resources/app.asar';
+          const files = asar.listPackage(archive).map(p => p.replaceAll('\\', '/').replace(/^\//, ''));
+          assert.equal(JSON.parse(asar.extractFile(archive, 'package.json').toString()).version, '1.0.1');
+          for (const path of ['main.js', 'startup.js', 'media.js', 'preload.js', 'dist/index.html', 'dist/speech-processor.js']) {
+            assert(files.includes(path), 'Missing ' + path);
+          }
+          for (const name of ['AssistantOverlay', 'ScreenShareViewer']) {
+            assert(files.some(path => path.startsWith('dist/assets/' + name + '-') && path.endsWith('.js')), name);
+          }
+          assert(files.some(path => path.includes('koffi-win32-x64/') && path.endsWith('.node')), 'Missing Windows x64 Koffi');
+          '@ | node
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged app check failed' }
+          $file = Get-Item release/CareerCopilotSetup.exe
+          if ($file.Length -lt 40MB) { throw 'Installer is unexpectedly small' }
+          $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($file.Name)" | Set-Content "$($file.FullName).sha256" -Encoding ascii
+          Write-Output "Installer SHA256 $hash"
+      - name: Publish the installer and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: desktop/release
+        run: |
+          gh release create v1.0.1 CareerCopilotSetup.exe CareerCopilotSetup.exe.sha256 --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --latest --title "CareerCopilot 1.0.1 for Windows" --notes "Windows x64 installer. Ask questions, analyze your screen, and start or join a screen share in the desktop app. Upload a resume under Settings > Persona. Sign in with your CareerCopilot account. This installer is unsigned."
